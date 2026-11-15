@@ -300,6 +300,8 @@ HDMI 重建和 LT6911 CSI 时序归 **watcher**。不要读 `/proc/cvitek/vi` �
 
 开机 `open_source` 分两段写 LT6911，都在 **VI init 之前**。Core 重启不会重跑 `prepare-hdmi`，所以这是 MMF 的职责。不要合成「先 D283 再 805a」的单次 80ee 会话。实际顺序必须是：只读缓存 LT6911 已锁定的合法时序 → 回收上一进程的 VI owner → 必要时 D283 测量并确定输入几何 → `lt6911_start_csi()` → 回收遗留 VB/VENC/VPSS → MMF SYS/VB 与 `SAMPLE_PLAT_VI_INIT()`。不能先启动 VI 再 arm CSI；残留的 1080p CSI 会立刻打中 640p bootstrap 的 CSIBDG 精确宽度检查。
 
+NanoKVM 上 Core 先于 MMF 模块启动，加载脚本从第一个 `soph_*` 模块到 `prepare-hdmi` 完成一直持有 `/run/lock/onekvm-lt6911-flash.lock`（固件工具和 EDID 写入用同一把锁）。所以 `source_create` 在任何 LT6911 访问之前先确认 `mmf::runtime_present()`、再以 `LOCK_SH|LOCK_NB` 探测这把锁；模块未就绪或锁被占用时直接返回错误，不读桥片，由 Core 200 ms 后重试。这项检查只放在首次创建 source，重开和恢复路径不检查：那时模块早已就绪，同进程的 EDID 写入可能正短暂持锁。
+
 PCIe 例外：VI 尚未启动时若 CSI 已报告稳定、受支持的 active size，直接保留固件现有锁定并启动 VI，不再执行 GPIO reset、`kick_hdmi` 或 `lt6911_start_csi`。这用于固件已经接受、但重新 arm 会丢锁的低时钟模式。只有 CSI 未锁定或请求几何与 CSI 不一致时才走下面的恢复序列。持久化 EDID 在写入时已经更新桥片；创建 source 不得再次无条件恢复 EDID并连做两次 GPIO reset。
 
 1. 先只读一次 LT6911 时序，再由 `mmf::reclaim_stale_runtime()` 回收上一代 VI owner。只在发现遗留 VB pool 时执行 vendor VI teardown，而且每个进程最多一次；旧 VI 尚未清理时重编程 CSI 会在活 HDMI 上锁死 vendor 前端。底层 VB/VENC/VPSS 强制回收仍留在 `initialize_runtime()`，不能提前到 `CVI_SYS_GetVersion()` / `CVI_LOG_SetLevelConf()` 之前，否则会使同一进程的 `libsys` SHM 映射失效。
