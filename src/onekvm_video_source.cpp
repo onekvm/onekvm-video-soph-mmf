@@ -1440,6 +1440,15 @@ int32_t source_signal_present(void *opaque) {
     auto *source = static_cast<Source *>(opaque);
     if (source != nullptr && source->out_of_range.load(std::memory_order_relaxed))
         return 1;
+    /* After HDMI loss the PCIe passive probe found no timing. The rebuilt
+       receiver still gets one first-AU window with cached_signal=1, which
+       only keeps the watcher off LT6911; no picture has proved a signal.
+       Reporting it as connected made the status flip back for ~5 s while
+       the stream showed nothing. */
+    if (source != nullptr &&
+        source->awaiting_hdmi_timing.load(std::memory_order_relaxed) &&
+        source->hdmi_waiting_for_signal.load(std::memory_order_relaxed))
+        return 0;
     return cached_signal_present(source) > 0 ? 1 : 0;
 }
 
