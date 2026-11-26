@@ -225,22 +225,6 @@ constexpr uint64_t resolution_pixels(InputResolution resolution)
 
 constexpr InputResolution kMaxViReceiver{1920, 1080};
 
-/* Common VB is sized for the largest supported capture, the same way the
-   old path reserved 1080p even on 800x600 HDMI. kMaxViReceiver is only
-   the blanking-grow target; following current HDMI left the pool at
-   1920x1080 while VI EnableChn asked for 2560x1440 NV21. */
-constexpr InputResolution kMaxCaptureSize{2560, 1440};
-
-constexpr InputResolution common_vb_pool_size(InputResolution active)
-{
-    InputResolution pool = active;
-    if (pool.width < kMaxCaptureSize.width)
-        pool.width = kMaxCaptureSize.width;
-    if (pool.height < kMaxCaptureSize.height)
-        pool.height = kMaxCaptureSize.height;
-    return pool;
-}
-
 /* LT6911C HDMI counters often show half-width and a garbage height for one
    or two samples while the source is locking 1080p. Treat those as the
    matching supported mode so CSIBDG can grow before the first 1920 line. */

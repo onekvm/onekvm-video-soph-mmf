@@ -679,8 +679,18 @@ int pause_vi_dma(void)
 	return 0;
 }
 
-int attach_vi_pool(void)
+int attach_vi_pool(uint32_t minimum_size)
 {
+	if (minimum_size > g_runtime.vi_pool_blk_size) {
+		if (g_runtime.vi_dma_running)
+			return -1;
+		release_vi_pool();
+		if (g_runtime.vi_pool_id >= 0) {
+			SAMPLE_PRT("cannot grow VI pool while a frame is still held\n");
+			return -1;
+		}
+		g_runtime.vi_pool_blk_size = minimum_size;
+	}
 	if (g_runtime.vi_pool_blk_size == 0)
 		return 0;
 	if (g_runtime.vi_pool_id < 0) {

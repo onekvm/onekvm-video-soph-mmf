@@ -25,9 +25,16 @@ extern "C" CVI_S32 __wrap_CVI_VI_SetChnAttr(
         configured.u32Depth = 1;
     const CVI_S32 result = __real_CVI_VI_SetChnAttr(pipe, channel, &configured);
     // SetChnAttr clears the channel's pool binding; EnableChn follows it.
-    if (result == CVI_SUCCESS && pipe == 0 && channel == 0 &&
-        onekvm::mmf::attach_vi_pool() != 0)
-        return CVI_FAILURE;
+    if (result == CVI_SUCCESS && pipe == 0 && channel == 0) {
+        // Match the driver's channel allocation, which can exceed the raw
+        // capture geometry if sample-common requests a larger channel.
+        const auto minimum = COMMON_GetPicBufferSize(
+            configured.stSize.u32Width, configured.stSize.u32Height,
+            configured.enPixelFormat, DATA_BITWIDTH_8, COMPRESS_MODE_NONE,
+            DEFAULT_ALIGN);
+        if (onekvm::mmf::attach_vi_pool(minimum) != 0)
+            return CVI_FAILURE;
+    }
     return result;
 }
 
@@ -916,20 +923,14 @@ static CVI_S32 initialize_runtime(void)
 		return CVI_FAILURE;
 	}
 
-	/* Common VB must cover 1080p VPSS output and the current HDMI frame.
-	 * 1440p VI EnableChn asks for 2560x1440 NV21 (5.53 MiB); a 1080p UYVY
-	 * pool (4.18 MiB) fails with "No valid pool for size(5529600)". */
-	const auto pool = onekvm::common_vb_pool_size(
-		{stSize.u32Width, stSize.u32Height});
-	SIZE_S stPoolSize = {pool.width, pool.height};
-	SAMPLE_PRT("common VB pool %ux%u (HDMI %ux%u)\n",
-		   stPoolSize.u32Width, stPoolSize.u32Height,
-		   stSize.u32Width, stSize.u32Height);
+	/* Every HDMI geometry change rebuilds the VI generation. Size its raw
+	 * pool for the receiver and let SetChnAttr raise the size before EnableChn
+	 * if the SDK's requested allocation is larger. VPSS has its own pool. */
     // The optional latest-VI queue is a third owner alongside DMA and VPSS.
     // Two blocks suffice only when no user dequeue queue retains a raw frame.
     g_runtime.vi_common_buffers = hevc_vi_direct_supported() &&
         stSize.u32Width <= 1920 && stSize.u32Height <= 1080 ? 3 : 2;
-	s32Ret = initialize_vendor_system(stPoolSize);
+	s32Ret = initialize_vendor_system(stSize);
 	if (s32Ret != CVI_SUCCESS) {
 		SAMPLE_PRT("sys init failed. s32Ret: 0x%x !\n", s32Ret);
 		return s32Ret;
