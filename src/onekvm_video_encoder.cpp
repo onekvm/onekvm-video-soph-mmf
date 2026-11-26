@@ -1414,8 +1414,8 @@ int32_t encoder_unbind_source(void *opaque, char *error, uint32_t error_capacity
        or closing VENC so it cannot reopen VI/VPSS in parallel with teardown. */
     stop_hdmi_watch(source);
     /* Keep the configured channel, VPSS binding, and vendor receive worker
-       across reconnects, but let MMF stop/join its userspace reader while
-       parked. Actually unbinding the producer here leaves WAVE4 input-starved;
+       across reconnects. The userspace reader finishes the current access
+       unit and drains late output while parked. Unbinding here leaves WAVE4 input-starved;
        its later final StopRecvFrame can then block forever in the vendor VPU
        lock. Final Stop/Unbind/Destroy ordering belongs to close_h26x_encoder(). */
     const bool live = encoder->initialized && encoder->source_bound &&

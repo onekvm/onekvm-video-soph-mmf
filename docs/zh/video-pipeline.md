@@ -349,6 +349,7 @@ VI `FrameRate` 列开机约 1 秒是 0，不能单靠这一列判无信号。已
 
 不要在 SYS binding 仍启用时先调用 `StopRecvFrame`：这只会把 channel 标成 STOP，既没有回收 bind kthread，也扩大了最后一帧与 reader 退出的竞态。
 不要在 `finish_idle_h26x_drain` 里 join：DisableChn 之后仍可能有迟到 AU，唯一 reader 必须继续排空。
+reader 运行期间由它独占从 `GetStream` 到 `ReleaseStream` 的生命周期。空闲控制路径置 discard 后仍由 reader 复制或丢弃并释放尾包。控制线程提前释放会撤销用户态映射并把 pack 地址还原为内核地址，随后 reader 的复制可能在 `memcpy` 崩溃。
 
 驱动侧 bind worker 的生命周期由 `osdrv-sg200x` 源码处理（显式 task 引用、completion、Destroy 前 join）。
 `soph_sys`、`soph_base`、`soph_vc_driver` 必须来自同一模块包，禁止单独热替换 vc 模块。

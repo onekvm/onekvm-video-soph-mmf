@@ -1406,9 +1406,14 @@ int park_h26x_capture(int ch) {
 		park_unbound_vpss_channels();
 		return pause_vi_dma();
 	}
-	if (info->stream_held && release_h26x_packet(ch) != 0)
-		return -1;
 	H26xReader &reader = g_readers[ch];
+	/* A running reader owns GetStream through ReleaseStream, including the
+	 * copy from the vendor mapping. ReleaseStream can restore the kernel
+	 * address in a pack and unmap it while the reader is copying. Let the
+	 * reader finish that copy and drain any late access units. */
+	if (!reader.running.load(std::memory_order_acquire) &&
+	    info->stream_held && release_h26x_packet(ch) != 0)
+		return -1;
 	reader.discard.store(true, std::memory_order_release);
     if (info->bound_to_vi) {
         notify_h26x_reader(reader);
