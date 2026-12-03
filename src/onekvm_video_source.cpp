@@ -16,6 +16,7 @@ namespace onekvm::video_backend {
 std::recursive_mutex g_mmf_mutex;
 std::recursive_mutex g_mmf_transaction_mutex;
 std::atomic<uint64_t> g_mmf_generation{1};
+std::atomic<bool> g_source_full_range{false};
 namespace {
 std::mutex g_edid_source_mutex;
 Source *g_edid_source = nullptr;
@@ -41,6 +42,29 @@ void set_error(char *error, uint32_t capacity, const char *format, ...) {
     std::vsnprintf(error, capacity, format, args);
     va_end(args);
     error[capacity - 1] = '\0';
+}
+
+static onekvm_video_source_config_v1 normalized_source_config(
+        const onekvm_video_source_config_v1 *config) {
+    onekvm_video_source_config_v1 normalized{};
+    normalized.struct_size = sizeof(normalized);
+    normalized.resolution = config->resolution;
+    normalized.fps = config->fps;
+    if (config->struct_size >= offsetof(onekvm_video_source_config_v1, color_range) +
+                               sizeof(normalized.color_range)) {
+        normalized.color_range = config->color_range;
+    }
+    return normalized;
+}
+
+/* LT6911 outputs limited-range YUV, so Auto signals limited. */
+static void publish_source_range(const onekvm_video_source_config_v1 &config) {
+#ifdef ONEKVM_MMF_VUI_COLOR
+    g_source_full_range.store(config.color_range == ONEKVM_VIDEO_COLOR_RANGE_FULL,
+                              std::memory_order_release);
+#else
+    (void)config;
+#endif
 }
 
 std::pair<int, int> resolution_size(int resolution) {
@@ -410,7 +434,8 @@ int open_source(Source *source, const onekvm_video_source_config_v1 *config,
                 bool force_software_rearm = false,
                 const onekvm::InputResolution *placeholder_output = nullptr,
                 bool reuse_measured_timing = false) {
-    if (config == nullptr || config->struct_size < sizeof(*config)) {
+    if (config == nullptr ||
+        config->struct_size < ONEKVM_VIDEO_SOURCE_CONFIG_V1_BASE_SIZE) {
         set_error(error, error_capacity, "invalid source configuration");
         return -1;
     }
@@ -528,8 +553,8 @@ int open_source(Source *source, const onekvm_video_source_config_v1 *config,
     source->initial_input_measured = input_measured;
     source->capture_width = width;
     source->capture_height = height;
-    source->config = *config;
-    source->config.device = nullptr;
+    source->config = normalized_source_config(config);
+    publish_source_range(source->config);
     source->failures = 0;
     source->last_recovery = {};
     source->input_resolution.set_current(input);
@@ -1229,7 +1254,8 @@ int with_edid_capture_stopped(int (*operation)(void *), void *context,
 int32_t source_reset(void *opaque, const onekvm_video_source_config_v1 *config,
                      char *error, uint32_t error_capacity) {
     auto *source = static_cast<Source *>(opaque);
-    if (source == nullptr || config == nullptr || config->struct_size < sizeof(*config)) {
+    if (source == nullptr || config == nullptr ||
+        config->struct_size < ONEKVM_VIDEO_SOURCE_CONFIG_V1_BASE_SIZE) {
         set_error(error, error_capacity, "invalid source reset");
         return -1;
     }
@@ -1256,8 +1282,8 @@ int32_t source_reset(void *opaque, const onekvm_video_source_config_v1 *config,
         return -1;
     }
     source->channel = onekvm::mmf::vpss_phy_channel(width);
-    source->config = *config;
-    source->config.device = nullptr;
+    source->config = normalized_source_config(config);
+    publish_source_range(source->config);
     source->capture_width = width;
     source->capture_height = height;
     source->failures = 0;

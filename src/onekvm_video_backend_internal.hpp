@@ -208,6 +208,8 @@ struct ONEKVM_VIDEO_INTERNAL Encoder {
     std::atomic<uint64_t> last_capture_ns{0};
     std::atomic<uint64_t> last_encode_ns{0};
     std::atomic<uint32_t> color_info{0};
+    /* video_full_range_flag of the open H.26x channel. */
+    bool full_range = false;
     bool managed_allocation = false;
     uint64_t allocation_id = 0;
     uint32_t allocation_input_mode = 0;
@@ -220,6 +222,9 @@ struct ONEKVM_VIDEO_INTERNAL Encoder {
 extern ONEKVM_VIDEO_INTERNAL std::recursive_mutex g_mmf_mutex;
 extern ONEKVM_VIDEO_INTERNAL std::recursive_mutex g_mmf_transaction_mutex;
 extern ONEKVM_VIDEO_INTERNAL std::atomic<uint64_t> g_mmf_generation;
+/* video_full_range_flag requested by the HDMI source for new H.26x channels.
+ * The board has one source; Core creates it before allocating encoders. */
+extern ONEKVM_VIDEO_INTERNAL std::atomic<bool> g_source_full_range;
 
 // Hardware control waits for in-flight software capture/JPEG operations before
 // taking the global metadata lock. JPEG completion never needs the source lock.

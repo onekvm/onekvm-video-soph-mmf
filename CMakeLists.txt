@@ -257,6 +257,7 @@ if(ONEKVM_BUILD_MMF_BACKEND)
         "${CVI_MPI_SENSOR_DIR}")
 
     target_compile_definitions(soph_mmf PRIVATE
+        ONEKVM_MMF_VUI_COLOR=1
         USE_USER_SEN_DRIVER=1
         SENSOR_LONTIUM_LT6911
         SENSOR2_TYPE=LONTIUM_LT6911_2M_60FPS_8BIT)

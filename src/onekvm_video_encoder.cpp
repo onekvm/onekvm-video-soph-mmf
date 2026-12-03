@@ -201,7 +201,9 @@ int configure_encoder(Encoder *encoder, int width, int height,
                       char *error, uint32_t error_capacity,
                       const Source *source = nullptr) {
     invalidate_stale_encoder(encoder);
-    if (encoder->initialized && encoder->width == width && encoder->height == height) {
+    const bool full_range = g_source_full_range.load(std::memory_order_acquire);
+    if (encoder->initialized && encoder->width == width && encoder->height == height &&
+        (encoder->codec_type == 0 || encoder->full_range == full_range)) {
         return 0;
     }
     if (close_encoder(encoder) != 0) {
@@ -260,6 +262,7 @@ int configure_encoder(Encoder *encoder, int width, int height,
             config.gop = gop;
             config.input_fps = venc_input_fps;
             config.output_fps = fps;
+            config.full_range = full_range;
             config.bitrate_kbps = encoder->config.bitrate_kbps > 0
                 ? encoder->config.bitrate_kbps
                 : bitrate(width, height, encoder->config.quality_factor, fps);
@@ -289,6 +292,7 @@ int configure_encoder(Encoder *encoder, int width, int height,
             }
         }
         if (result == 0) {
+            encoder->full_range = full_range;
             g_encoder_owners[channel] = encoder;
             g_encoder_owner_generations[channel] =
                 g_mmf_generation.load(std::memory_order_acquire);
@@ -416,7 +420,11 @@ int32_t encoder_reset(void *opaque, const onekvm_video_encoder_config_v1 *config
         source_geometry_changed = source_width > 0 && source_height > 0 &&
             (source_width != encoder->width || source_height != encoder->height);
     }
-    if (source_geometry_changed) {
+    /* The VUI range is fixed when the channel is created. */
+    const bool source_range_changed = encoder->initialized &&
+        encoder->codec_type != 0 &&
+        encoder->full_range != g_source_full_range.load(std::memory_order_acquire);
+    if (source_geometry_changed || source_range_changed) {
         if (close_encoder(encoder) != 0) {
             set_error(error, error_capacity, "encoder cleanup is still pending");
             return ONEKVM_VIDEO_RESOURCE_BUSY;
@@ -1928,6 +1936,9 @@ const onekvm_video_backend_v1 kBackend = {
         ONEKVM_VIDEO_FEATURE_ENCODER_ALLOCATION |
         ONEKVM_VIDEO_FEATURE_SOURCE_SNAPSHOT |
         ONEKVM_VIDEO_FEATURE_BOUND_ENCODED_TIME |
+#ifdef ONEKVM_MMF_VUI_COLOR
+        ONEKVM_VIDEO_FEATURE_SOURCE_COLOR_RANGE |
+#endif
         ONEKVM_VIDEO_FEATURE_ENCODER_COLOR_INFO,
     kFormats,
     static_cast<uint32_t>(sizeof(kFormats) / sizeof(kFormats[0])),

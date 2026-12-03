@@ -123,3 +123,19 @@ queries remain unknown. For H.264/H.265, an absent video-signal tag infers
 Queries do not capture frames, access I2C/proc or wait for VENC. Close/rebuild
 clears stale values. Old Core ignores the appended tail; new Core reports unknown
 for old backends without inferring values from codec names.
+
+### Stream colour range setting
+
+`soph-mmf.so` declares `SOURCE_COLOR_RANGE` (bit 16) and reads the appended
+`color_range` of the source config (Core's `video.color_range`). LT6911 outputs
+limited range, so Auto is limited; Full changes only the tag. A new H.264/H.265
+channel gets `SetH26xVui` before StartRecvFrame with
+`video_signal_type_present_flag=1`, `video_format=5`, `video_full_range_flag`
+and BT.709 `1/1/1` colour description; pixels are not converted. A failed write
+keeps the stream and `encoder_color_info` reports the value read back. The board
+has one HDMI source, so source create/reset publishes the range in a global
+atomic that managed allocations read before binding; a range change makes
+`encoder_reset` close the channel like a size change, and the next bind rebuilds
+it. Source configs are accepted from `ONEKVM_VIDEO_SOURCE_CONFIG_V1_BASE_SIZE`
+(old Core: Auto). soph-venc in `soph-v4l2.so` writes no VUI and does not declare
+the feature.

@@ -82,6 +82,8 @@ struct H26xEncoderConfig {
     /* bitrate_kbps is a hard cap (manual or Core's automatic limit): code
        skipped P pictures while the encoder runs over it. */
     bool frame_skip;
+    /* VUI video_full_range_flag; BT.709 colour is always signalled. */
+    bool full_range;
 };
 
 struct RateControl {
