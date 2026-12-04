@@ -182,7 +182,7 @@ extern MMF_INTERNAL CaptureOptions g_capture_options;
 MMF_INTERNAL int _create_vb_pool(
     const char *name, uint32_t size, uint32_t max_num);
 MMF_INTERNAL int _destroy_vb_pool(uint32_t pool_id);
-MMF_INTERNAL int attach_vi_pool(void);
+MMF_INTERNAL int attach_vi_pool(uint32_t minimum_size = 0);
 MMF_INTERNAL void release_vi_pool(void);
 MMF_INTERNAL void forget_vi_pool(void);
 MMF_INTERNAL CVI_U32 frame_buffer_size(const VIDEO_FRAME_S *frame);

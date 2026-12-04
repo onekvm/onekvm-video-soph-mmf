@@ -50,6 +50,9 @@ int32_t source_snapshot(
     const auto deadline = std::chrono::steady_clock::now() +
         std::chrono::milliseconds(timeout_ms);
     std::lock_guard<std::mutex> source_lock(source->mutex);
+    const bool waking = source->capture_suspended;
+    if (request_capture(source, error, error_capacity) != 0)
+        return ONEKVM_VIDEO_RESOURCE_UNINITIALIZED;
     if (!source->initialized) {
         set_error(error, error_capacity, "snapshot source is not initialized");
         return ONEKVM_VIDEO_RESOURCE_UNINITIALIZED;
@@ -60,7 +63,8 @@ int32_t source_snapshot(
         return ONEKVM_VIDEO_RESOURCE_BUSY;
     }
     switch (onekvm::snapshot_admission(
-        source->cached_signal.load(std::memory_order_relaxed),
+        waking ? static_cast<int>(source->initial_input_measured)
+               : source->cached_signal.load(std::memory_order_relaxed),
         source->last_signal_probe_ns.load(std::memory_order_relaxed),
         source->out_of_range.load(std::memory_order_relaxed))) {
     case onekvm::SnapshotAdmission::no_signal:
@@ -120,9 +124,9 @@ int32_t source_snapshot(
     onekvm_video_encoder_allocation_v1 allocation{};
     allocation.struct_size = sizeof(allocation);
     void *encoder_opaque = nullptr;
-    int32_t status = encoder_allocate(
+    int32_t status = allocate_capture_encoder(
         &allocation_request, &encoder_opaque, &allocation,
-        error, error_capacity);
+        error, error_capacity, true);
     if (status != ONEKVM_VIDEO_RESOURCE_OK)
         return status;
     auto *encoder = static_cast<Encoder *>(encoder_opaque);

@@ -62,6 +62,9 @@ enum onekvm_video_pixel_format_v1 {
 #define ONEKVM_VIDEO_FEATURE_BOUND_ENCODED_TIME (1ull << 13)
 /* Optional encoder_color_info: cached, actual encoded component precision/range. */
 #define ONEKVM_VIDEO_FEATURE_ENCODER_COLOR_INFO (1ull << 14)
+/* source_create/source_reset read onekvm_video_source_config_v1.color_range and
+ * signal that range in the encoded stream. */
+#define ONEKVM_VIDEO_FEATURE_SOURCE_COLOR_RANGE (1ull << 16)
 
 enum onekvm_video_color_range_v1 {
     ONEKVM_VIDEO_COLOR_RANGE_UNKNOWN = 0,
@@ -133,7 +136,13 @@ struct onekvm_video_source_config_v1 {
     const char *device; /* borrowed for the duration of the call */
     int32_t resolution;
     int32_t fps;
+    /* Appended: enum onekvm_video_color_range_v1 to signal in the encoded stream.
+     * UNKNOWN (0) leaves the choice to the backend. Pixels are not converted. */
+    uint32_t color_range;
 };
+
+#define ONEKVM_VIDEO_SOURCE_CONFIG_V1_BASE_SIZE \
+    (offsetof(struct onekvm_video_source_config_v1, fps) + sizeof(int32_t))
 
 struct onekvm_video_encoder_config_v1 {
     uint32_t struct_size;

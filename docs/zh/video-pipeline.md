@@ -271,7 +271,8 @@ CSI 桥是 **精确匹配**：宽度大于设定（GT）或小于设定（LS）�
 - 旧 VI 已停止时可读取 LT6911UXC HDMI 接收侧 `0x86:7e/80` 尺寸。接收尺寸用于配置新 VI，画面恢复仍由 CSI 与真实 AU 确认。活流期间只用静默探测，完整读取会打开 `80ee` 并可能使 CSI 失锁。
 - 两次一致的新尺寸确认后，正常切换重开时复用时序，省去额外的 `kick_hdmi` 和 CSI 启动时的 `D283` 写入。冷启动、同尺寸失锁和断信号恢复仍会重新测量。
 - HDMI 持续为零时保留原接收尺寸和占位编码尺寸，等待输入回来，不为探测而轮换 640×480／720×400，也不在无输入时打 GPIO。占位已解开 VI→VPSS，此时可用 `80ee` 完整时序读取发现重新接入的 LT6911UXC：断信号后，静默读数可能仍是 `0×0`，而完整读取已报告新的 HDMI active size。读到合法时序后软件重开 source；只有时序已出现、但重开后仍没有真实 AU 的情况，才按冷却时间使用 GPIO 复位兜底。完整复位需独占 GPIOB3，低电平 1 秒、拉高后至少 1 秒才探测；设备树不能为该线设置 `gpio-hog`。
-- Cube 没有可控的 LT6911 硬件复位线。空白失锁时只关闭旧 MMF source，在 VI 启动前重新测量 HDMI、武装 CSI，再重建 VI/VPSS/VENC；不要套用 PCIe 的 GPIO 和固件等待时间。
+- Cube Alpha 的 CIF 驱动占用 GPIOE1 作为 `snsr-reset`。LicheeRV Nano 主板把 GPIOE1 接到 CSI FPC 的 `CAM_IO0`。实机通过 CIF 接口拉低 GPIOE1，低电平期间连续三次读到芯片 ID `16 05`，LT6911C 的 I²C 仍工作。这条线在 HDMI 转 CSI 子板上的走线尚待核实。Cube 空白失锁时关闭旧 MMF source，在 VI 启动前重新测量 HDMI、武装 CSI，再重建 VI/VPSS/VENC。PCIe 的 GPIOB3 属于板型专用恢复路径。[LicheeRV Nano 70418 原理图](https://cn.dl.sipeed.com/LICHEE/LicheeRV_Nano/02_Schematic/LicheeRV_Nano-70418_Schematic.pdf)
+- CSI FPC 的 3.3 V 来自主板 `VDD3V3_SYS`。Cube Alpha（LT6911C）的运行设备树和内核接口未提供桥片供电控制，子板能否独立关断电源仍需看实际线路。Sipeed 固件的 `/proc/lontium/power` 使用可选复位 GPIO，`power` 状态表示驱动请求。Cube 空闲停流期间桥片仍供电。
 - 720 宽度的 VI YUV 旁路行距按 16 字节对齐，VPSS online 输入必须使用同一行距；按 64 字节计算会让 720×400/480 逐行错位。
 - 不要只信 HDMI I2C，也不要只信 CSI 当前宽。只信 HDMI 会在 MIPI 仍是 1920 时把 VI 配成 800；只信 CSI 会在 800→1080 时把接收端留在 800。
 - CSI 已是合法模式时，忽略 I2C 垃圾 OOR 读数。
@@ -320,9 +321,11 @@ VI `FrameRate` 列开机约 1 秒是 0，不能单靠这一列判无信号。已
 
 ## 空闲与释放
 
-无消费者时 Core `videoLoop` 停在 `waitForConsumer`。空闲先 `CVI_VPSS_DisableChn` 停 scaler（`CVI_VIP_SCL`），再 `CVI_VI_DisableChn` 停 VI（只释放 128 KiB `vi_cmdq_buf`，VB 池仍在），保持 VI→VPSS 绑定。消费者到来时 `enable_vi_dma()` 依次 `lt6911_start_csi`、`SetChnAttr`、`EnableChn`，不调用 `EnableDev`。拆除采集通道前也要先恢复 VI DMA（空闲 `DisableChn` 后直接停会挂住），但这里用 `enable_vi_dma_for_teardown()`，不重新 arm CSI：640 bootstrap 扩到 1080 时，重新 arm 会让旧 640 CSIBDG 一直收到 1080 帧，直到新 VI 建好。UXC 固件锁定新模式后会自行恢复输出，因此拆除前不写 `0x805a` 关闭 CSI 输出。这要求 osdrv `382c705` 及以后的 VI 模块（保留设备计数并重置每轮出流状态，见 [dynamic-ion.md](dynamic-ion.md)）；MMF 与视频模块随同一批更新发布，不兼容旧模块。H.265 VI 直通在空闲时由 reader 持有 VI lease，暂不关闭 VI；`pause_vi_dma()` 在仍有未进入 discard 的直通 reader 或持有采集帧时不关闭 VI，避免解绑无关编码器时停掉直通输入。空闲期间 HDMI 改变尺寸后，下一个消费者先在旧几何上启用 VI 并进入占位；占位探测连续两次得到同一受支持、但与当前接收几何不同的 HDMI 模式时，直接按新模式重开 source，不再以旧几何试 VI。旧几何试 VI 时 LT6911 读数为 0x0，会清零 dead-VI follow 计数，导致永远等不到缩小重开。保留 VPSS→VENC、VENC bind worker 和唯一的用户态 VENC reader；reader 进入 discard 模式，以有界 fd poll 排空停 scaler 后的迟到 AU。直接解绑而不先排空在途帧，会让无输入的 worker 在最终 `StopRecvFrame` 时卡进厂商锁。重新绑定先 `EnableChn` VPSS。
+Cube 的 `soph-mmf` 可通过服务环境变量 `ONEKVM_MMF_CAPTURE_IDLE_SECONDS` 启用空闲拆链，未设置或设为 `0` 时使用原有暂停流程。超过指定秒数无采集请求，且没有借出的帧或仍被客户端持有的编码器资源时，关闭 MMF 采集链。直播、取原始帧和截图按需重新读取 HDMI 时序并建立采集通道。状态查询只读缓存，休眠期间修改配置或 EDID 不会启动采集。LT6911 在空闲期间保持供电。
 
-`unbind_h26x_from_capture` 只断开 SYS bind，不停 VI。不要因为 CSI `0x0` + HDMI 仍是 1080 就 `reopen_source`（空闲停 VI 和占位都会出现这个读数）。从空闲恢复走 `resume_vi_dma()` + `resume_vpss_channel`，不重开 source。
+无消费者时 Core `videoLoop` 停在 `waitForConsumer`。空闲先 `CVI_VPSS_DisableChn` 停 scaler（`CVI_VIP_SCL`），再 `CVI_VI_DisableChn` 停 VI，保持 VI→VPSS 绑定。消费者到来时 `enable_vi_dma()` 依次 `lt6911_start_csi`、`SetChnAttr`、`EnableChn`，不调用 `EnableDev`。拆除采集通道前也要先恢复 VI DMA（空闲 `DisableChn` 后直接停会挂住），但这里用 `enable_vi_dma_for_teardown()`，不重新 arm CSI：640 bootstrap 扩到 1080 时，重新 arm 会让旧 640 CSIBDG 一直收到 1080 帧，直到新 VI 建好。UXC 固件锁定新模式后会自行恢复输出，因此拆除前不写 `0x805a` 关闭 CSI 输出。这要求 osdrv `382c705` 及以后的 VI 模块（保留设备计数并重置每轮出流状态，见 [dynamic-ion.md](dynamic-ion.md)）；MMF 与视频模块随同一批更新发布，不兼容旧模块。H.265 VI 直通在空闲时由 reader 持有 VI lease，暂不关闭 VI；`pause_vi_dma()` 在仍有未进入 discard 的直通 reader 或持有采集帧时不关闭 VI，避免解绑无关编码器时停掉直通输入。空闲期间 HDMI 改变尺寸后，下一个消费者先在旧几何上启用 VI 并进入占位；占位探测连续两次得到同一受支持、但与当前接收几何不同的 HDMI 模式时，直接按新模式重开 source，不再以旧几何试 VI。旧几何试 VI 时 LT6911 读数为 0x0，会清零 dead-VI follow 计数，导致永远等不到缩小重开。保留 VPSS→VENC、VENC bind worker 和唯一的用户态 VENC reader；reader 进入 discard 模式，以有界 fd poll 排空停 scaler 后的迟到 AU。直接解绑而不先排空在途帧，会让无输入的 worker 在最终 `StopRecvFrame` 时卡进厂商锁。重新绑定先 `EnableChn` VPSS。
+
+`unbind_h26x_from_capture` 只断开 SYS bind，不停 VI。不要因为 CSI `0x0` + HDMI 仍是 1080 就 `reopen_source`（空闲停 VI 和占位都会出现这个读数）。从普通暂停恢复走 `resume_vi_dma()` + `resume_vpss_channel`。
 
 重新绑定 VENC 时先清除旧的 `last_packet_ns` 和 `read_error`，再退出 discard 并强制 IDR；这样首帧沿用 `bound_since_ns` 的 1.5 秒 grace，不会把空闲前的旧时间戳误判为 VENC 停帧并切换 placeholder。Enable 失败则保持关闭并让 Core 重试，不要拆 VI。
 
@@ -337,6 +340,7 @@ VI `FrameRate` 列开机约 1 秒是 0，不能单靠这一列判无信号。已
 
 不要在 SYS binding 仍启用时先调用 `StopRecvFrame`：这只会把 channel 标成 STOP，既没有回收 bind kthread，也扩大了最后一帧与 reader 退出的竞态。
 不要在 `finish_idle_h26x_drain` 里 join：DisableChn 之后仍可能有迟到 AU，唯一 reader 必须继续排空。
+reader 运行期间由它独占从 `GetStream` 到 `ReleaseStream` 的生命周期。空闲控制路径置 discard 后仍由 reader 复制或丢弃并释放尾包。控制线程提前释放会撤销用户态映射并把 pack 地址还原为内核地址，随后 reader 的复制可能在 `memcpy` 崩溃。
 
 驱动侧 bind worker 的生命周期由 `osdrv-sg200x` 源码处理（显式 task 引用、completion、Destroy 前 join）。
 `soph_sys`、`soph_base`、`soph_vc_driver` 必须来自同一模块包，禁止单独热替换 vc 模块。
@@ -374,7 +378,7 @@ H.26x ready eventfd 只在入队、错误及控制状态变化时通知；消费
 采集是 HDMI IN 到编码器前：当前 progressive 帧（`1/输入帧率`）+ VPSS `CostTime`。帧率取 reader 跟随实测 HDMI 节奏的输入帧率，不能用创建编码器时的 `cfg.input_fps`（例如配置 90、实际输入 60 时会把一帧 16.7 ms 算成 11.1 ms）。
 关闭原始帧最新缓存时，VI 私有池使用 **2** 块（fill + consume）；启用最新帧缓存的尺寸使用 **3** 块，避免缓存／DMA／VPSS 同时持有时缺块。第三块不增加排队：VI 在写完一帧时打 `ktime` 戳，VPSS 离线模式原样传给 VENC。
 
-VI 原始帧不再用公共 VB 池：SYS 初始化时公共池数为 0，VI 帧来自名为 `vi_raw` 的私有池，经 `CVI_VI_AttachVbPool` 挂到 VI 通道 0。`CVI_VI_SetChnAttr` 会清掉通道的池绑定，所以挂池放在 `SetChnAttr` 的 `--wrap` 包装里，紧接着的 `EnableChn` 才能取到块。空闲暂停时：VPSS 通道 `DisableChn` 后卸下并销毁其输出池，VI `DisableChn` 后卸下并销毁 `vi_raw`；恢复时先重建池再 `EnableChn`。块仍被持有（编码器、截图帧）时 `DestroyPool` 失败，池保留并重新挂上，下次暂停再试。销毁的池回到 onekvm-lazy-cma 保留池，内存压力下由 shrinker 归还 Linux。
+VI 原始帧不再用公共 VB 池：SYS 初始化时公共池数为 0，VI 帧来自名为 `vi_raw` 的私有池，经 `CVI_VI_AttachVbPool` 挂到 VI 通道 0。`CVI_VI_SetChnAttr` 会清掉通道的池绑定，所以挂池放在 `SetChnAttr` 的 `--wrap` 包装里，紧接着的 `EnableChn` 才能取到块。VI 原始块按当前接收尺寸估算 UYVY 容量（含旋转布局）。若厂商通道属性需要更大的块，`SetChnAttr` 包装先确保池有足够容量并挂到通道。仍有借用导致旧池无法销毁时，本次扩池返回错误。HDMI 几何变化时重建 VI 并按新尺寸分配，VPSS 块继续按输出尺寸分配。空闲暂停时：VPSS 通道 `DisableChn` 后卸下并销毁其输出池，VI `DisableChn` 后卸下并销毁 `vi_raw`；恢复时先重建池再 `EnableChn`。块仍被持有（编码器、截图帧）时 `DestroyPool` 失败，池保留并重新挂上，下次暂停再试。销毁的池回到 onekvm-lazy-cma 保留池，内存压力下由 shrinker 归还 Linux。
 
 不要把 progressive 改成 50%：`VI_EARLY_INTERRUPT` 只有 proc 字段，没有 ioctl，驱动从不写 `enEalyInt`；YUV HDMI 是 `input_mem`，VPSS 等整帧进 DRAM。
 不要计入 VENC waitq / `HwEncTime`（那是编码），也不要计入 VPSS `u32Depth`（截图 doneq）。编码缓存 = VENC `HwEncTime`。

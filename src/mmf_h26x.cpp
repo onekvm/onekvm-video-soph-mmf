@@ -424,6 +424,40 @@ static CVI_S32 _set_venc_frame_lost(int ch, const H26xEncoderConfig *cfg)
 	return ret;
 }
 
+/* Signal BT.709 and the source's range; pixels are not converted. Without
+ * a video-signal tag decoders infer limited range and guess the matrix. */
+static CVI_S32 _set_h26x_vui(int ch, const H26xEncoderConfig *cfg)
+{
+	auto fill = [cfg](VENC_VUI_VIDEO_SIGNAL_S *signal) {
+		signal->video_signal_type_present_flag = 1;
+		signal->video_format = 5; /* unspecified */
+		signal->video_full_range_flag = cfg->full_range ? 1 : 0;
+		signal->colour_description_present_flag = 1;
+		signal->colour_primaries = 1; /* BT.709 */
+		signal->transfer_characteristics = 1;
+		signal->matrix_coefficients = 1;
+	};
+	CVI_S32 ret;
+	if (cfg->codec == H26xCodec::H265) {
+		VENC_H265_VUI_S vui{};
+		ret = CVI_VENC_GetH265Vui(ch, &vui);
+		if (ret == CVI_SUCCESS) {
+			fill(&vui.stVuiVideoSignal);
+			ret = CVI_VENC_SetH265Vui(ch, &vui);
+		}
+	} else {
+		VENC_H264_VUI_S vui{};
+		ret = CVI_VENC_GetH264Vui(ch, &vui);
+		if (ret == CVI_SUCCESS) {
+			fill(&vui.stVuiVideoSignal);
+			ret = CVI_VENC_SetH264Vui(ch, &vui);
+		}
+	}
+	if (ret != CVI_SUCCESS)
+		printf("CVI_VENC_SetH26xVui [%d] failed with %#x\n", ch, ret);
+	return ret;
+}
+
 static int create_h26x_channel(int ch, const H26xEncoderConfig &config,
 	const RateControl &rate_control)
 {
@@ -459,6 +493,9 @@ static int create_h26x_channel(int ch, const H26xEncoderConfig &config,
 	if (cfg->codec == H26xCodec::H264 &&
 		(ret = _set_h264_entropy(ch)) != CVI_SUCCESS)
 		goto fail_channel;
+	/* A failed VUI write keeps the stream; encoder_color_info reads back
+	   what the channel actually signals. */
+	(void)_set_h26x_vui(ch, cfg);
 
 	memset(info, 0, sizeof(*info));
 	info->fd = -1;
@@ -1406,9 +1443,14 @@ int park_h26x_capture(int ch) {
 		park_unbound_vpss_channels();
 		return pause_vi_dma();
 	}
-	if (info->stream_held && release_h26x_packet(ch) != 0)
-		return -1;
 	H26xReader &reader = g_readers[ch];
+	/* A running reader owns GetStream through ReleaseStream, including the
+	 * copy from the vendor mapping. ReleaseStream can restore the kernel
+	 * address in a pack and unmap it while the reader is copying. Let the
+	 * reader finish that copy and drain any late access units. */
+	if (!reader.running.load(std::memory_order_acquire) &&
+	    info->stream_held && release_h26x_packet(ch) != 0)
+		return -1;
 	reader.discard.store(true, std::memory_order_release);
     if (info->bound_to_vi) {
         notify_h26x_reader(reader);

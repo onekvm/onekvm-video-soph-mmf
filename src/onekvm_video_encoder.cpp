@@ -53,6 +53,16 @@ void fill_allocation(const Encoder *encoder,
 }
 } // namespace
 
+bool has_managed_encoder() {
+    const auto generation = g_mmf_generation.load(std::memory_order_acquire);
+    for (int ch = 0; ch <= kLastVENCChannel; ++ch) {
+        if (g_encoder_owner_generations[ch] == generation && g_encoder_owners[ch] &&
+            g_encoder_owners[ch]->managed_allocation)
+            return true;
+    }
+    return false;
+}
+
 int jpeg_quality(double quality) {
     if (quality <= 0) return 80;
     quality = std::min(quality, 1.0);
@@ -201,7 +211,9 @@ int configure_encoder(Encoder *encoder, int width, int height,
                       char *error, uint32_t error_capacity,
                       const Source *source = nullptr) {
     invalidate_stale_encoder(encoder);
-    if (encoder->initialized && encoder->width == width && encoder->height == height) {
+    const bool full_range = g_source_full_range.load(std::memory_order_acquire);
+    if (encoder->initialized && encoder->width == width && encoder->height == height &&
+        (encoder->codec_type == 0 || encoder->full_range == full_range)) {
         return 0;
     }
     if (close_encoder(encoder) != 0) {
@@ -260,6 +272,7 @@ int configure_encoder(Encoder *encoder, int width, int height,
             config.gop = gop;
             config.input_fps = venc_input_fps;
             config.output_fps = fps;
+            config.full_range = full_range;
             config.bitrate_kbps = encoder->config.bitrate_kbps > 0
                 ? encoder->config.bitrate_kbps
                 : bitrate(width, height, encoder->config.quality_factor, fps);
@@ -289,6 +302,7 @@ int configure_encoder(Encoder *encoder, int width, int height,
             }
         }
         if (result == 0) {
+            encoder->full_range = full_range;
             g_encoder_owners[channel] = encoder;
             g_encoder_owner_generations[channel] =
                 g_mmf_generation.load(std::memory_order_acquire);
@@ -416,7 +430,11 @@ int32_t encoder_reset(void *opaque, const onekvm_video_encoder_config_v1 *config
         source_geometry_changed = source_width > 0 && source_height > 0 &&
             (source_width != encoder->width || source_height != encoder->height);
     }
-    if (source_geometry_changed) {
+    /* The VUI range is fixed when the channel is created. */
+    const bool source_range_changed = encoder->initialized &&
+        encoder->codec_type != 0 &&
+        encoder->full_range != g_source_full_range.load(std::memory_order_acquire);
+    if (source_geometry_changed || source_range_changed) {
         if (close_encoder(encoder) != 0) {
             set_error(error, error_capacity, "encoder cleanup is still pending");
             return ONEKVM_VIDEO_RESOURCE_BUSY;
@@ -565,6 +583,8 @@ int32_t encoder_prepare(void *opaque, char *error, uint32_t error_capacity) {
 
 int bind_encoder_to_source_locked(Encoder *encoder, Source *source,
                                   char *error, uint32_t error_capacity) {
+    if (request_capture(source, error, error_capacity) != 0)
+        return -1;
     retry_source_frame_release(source);
     if (!source->initialized || source->frame_pending) {
         set_error(error, error_capacity,
@@ -955,6 +975,8 @@ int32_t encoder_read_packet(void *opaque, onekvm_video_packet_v1 *packet,
         return -1;
     }
     std::unique_lock<std::mutex> source_lock(source->mutex);
+    if (request_capture(source, error, error_capacity) != 0)
+        return -1;
     invalidate_stale_encoder(encoder);
     if (encoder->codec_type == 0) {
         std::lock_guard<std::recursive_mutex> transaction(g_mmf_transaction_mutex);
@@ -1413,9 +1435,12 @@ int32_t encoder_unbind_source(void *opaque, char *error, uint32_t error_capacity
     /* The watcher may rebuild the shared MMF runtime.  Join it before parking
        or closing VENC so it cannot reopen VI/VPSS in parallel with teardown. */
     stop_hdmi_watch(source);
+    std::unique_lock<std::mutex> source_lock;
+    if (source)
+        source_lock = std::unique_lock<std::mutex>(source->mutex);
     /* Keep the configured channel, VPSS binding, and vendor receive worker
-       across reconnects, but let MMF stop/join its userspace reader while
-       parked. Actually unbinding the producer here leaves WAVE4 input-starved;
+       across reconnects. The userspace reader finishes the current access
+       unit and drains late output while parked. Unbinding here leaves WAVE4 input-starved;
        its later final StopRecvFrame can then block forever in the vendor VPU
        lock. Final Stop/Unbind/Destroy ordering belongs to close_h26x_encoder(). */
     const bool live = encoder->initialized && encoder->source_bound &&
@@ -1429,6 +1454,10 @@ int32_t encoder_unbind_source(void *opaque, char *error, uint32_t error_capacity
         source->capture_live.store(false, std::memory_order_relaxed);
         if (!source->capture_startup.placeholder())
             source->capture_startup.reset();
+        if (source->capture_idle_timeout.count() != 0) {
+            source->last_capture_demand = std::chrono::steady_clock::now();
+            ensure_hdmi_watch(source);
+        }
     }
     encoder->source_bound = false;
     encoder->frame_pending = false;
@@ -1774,6 +1803,8 @@ int32_t encoder_resources(onekvm_video_encoder_resources_v1 *resources,
         set_error(error, error_capacity, "invalid encoder resources output");
         return ONEKVM_VIDEO_RESOURCE_INVALID;
     }
+    std::unique_lock<std::mutex> source_lock;
+    const auto *source = lock_idle_capture_source(source_lock);
     MmfControlLock global_lock;
     resources->policy_h26x_capacity = 1;
     resources->policy_jpeg_capacity = 1;
@@ -1789,7 +1820,7 @@ int32_t encoder_resources(onekvm_video_encoder_resources_v1 *resources,
     resources->purpose_mask = ONEKVM_VIDEO_ENCODER_PURPOSE_MASK_REALTIME |
         ONEKVM_VIDEO_ENCODER_PURPOSE_MASK_BACKGROUND;
     resources->flags = 0;
-    if (!mmf::runtime_initialized()) {
+    if (!mmf::runtime_initialized() && (!source || !source->capture_suspended)) {
         set_error(error, error_capacity, "MMF runtime is not initialized");
         return ONEKVM_VIDEO_RESOURCE_UNINITIALIZED;
     }
@@ -1800,6 +1831,13 @@ int32_t encoder_allocate(
     const onekvm_video_encoder_allocation_request_v1 *request,
     void **result, onekvm_video_encoder_allocation_v1 *allocation,
     char *error, uint32_t error_capacity) {
+    return allocate_capture_encoder(request, result, allocation, error, error_capacity, false);
+}
+
+int32_t allocate_capture_encoder(
+    const onekvm_video_encoder_allocation_request_v1 *request,
+    void **result, onekvm_video_encoder_allocation_v1 *allocation,
+    char *error, uint32_t error_capacity, bool capture_locked) {
     if (result == nullptr)
         return ONEKVM_VIDEO_RESOURCE_INVALID;
     *result = nullptr;
@@ -1819,6 +1857,12 @@ int32_t encoder_allocate(
     }
     const int type = codec_type(request->config.codec);
 
+    std::unique_lock<std::mutex> source_lock;
+    if (!capture_locked) {
+        auto *source = lock_idle_capture_source(source_lock);
+        if (source && request_capture(source, error, error_capacity) != 0)
+            return ONEKVM_VIDEO_RESOURCE_UNINITIALIZED;
+    }
     MmfControlLock global_lock;
     if (!mmf::runtime_initialized()) {
         set_error(error, error_capacity, "MMF runtime is not initialized");
@@ -1928,6 +1972,9 @@ const onekvm_video_backend_v1 kBackend = {
         ONEKVM_VIDEO_FEATURE_ENCODER_ALLOCATION |
         ONEKVM_VIDEO_FEATURE_SOURCE_SNAPSHOT |
         ONEKVM_VIDEO_FEATURE_BOUND_ENCODED_TIME |
+#ifdef ONEKVM_MMF_VUI_COLOR
+        ONEKVM_VIDEO_FEATURE_SOURCE_COLOR_RANGE |
+#endif
         ONEKVM_VIDEO_FEATURE_ENCODER_COLOR_INFO,
     kFormats,
     static_cast<uint32_t>(sizeof(kFormats) / sizeof(kFormats[0])),

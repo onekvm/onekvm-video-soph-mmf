@@ -117,3 +117,15 @@ MMF 当前编码输入为 8-bit NV21；创建硬件通道后、绑定/StartRecvF
 `video_full_range_flag` 推定为 0，返回有限范围；VUI 查询失败仍返回未知。
 回调仅读取原子缓存，不取帧、不读 I2C/proc、不等待 VENC；关闭/重建清理旧缓存。
 旧 Core 忽略新增表尾，旧后端在新 Core 中显示未知，不按 codec 名称补猜。
+
+### 码流色彩范围设置
+
+`soph-mmf.so` 声明 `SOURCE_COLOR_RANGE`（bit 16），读取采集源配置末尾的
+`color_range`（Core 的 `video.color_range`）。LT6911 输出有限范围，自动即有限；
+全范围只改标记。新建 H.264/H.265 通道时、StartRecvFrame 前用 `SetH26xVui`
+写 `video_signal_type_present_flag=1`、`video_format=5`、`video_full_range_flag`
+及 BT.709 `1/1/1` 色彩描述，不转换像素；写入失败保留码流，`encoder_color_info`
+照读回值上报。设备只有一路 HDMI 源，范围由源创建/reset 发布到全局原子量，
+受管分配在绑定前也能取到；范围变化时 `encoder_reset` 像尺寸变化一样关闭通道，
+下次绑定重建。源配置按 `ONEKVM_VIDEO_SOURCE_CONFIG_V1_BASE_SIZE` 接受旧 Core，
+缺少该字段视为自动。`soph-v4l2.so` 的 soph-venc 不写 VUI，不声明该特性。
