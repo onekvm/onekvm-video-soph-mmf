@@ -5,6 +5,8 @@
 #include <sys/file.h>
 #include <unistd.h>
 
+#include <charconv>
+#include <cstdlib>
 #include <exception>
 
 #pragma GCC visibility push(hidden)
@@ -30,6 +32,18 @@ bool lt6911_lock_held() {
     const bool held = flock(fd, LOCK_SH | LOCK_NB) != 0 && errno == EWOULDBLOCK;
     close(fd);
     return held;
+}
+
+std::chrono::seconds capture_idle_timeout(const onekvm_video_edid_caps_v1 &caps) {
+    const char *value = std::getenv("ONEKVM_MMF_CAPTURE_IDLE_SECONDS");
+    if (!value || !caps.board_id || std::strcmp(caps.board_id, "cube") != 0)
+        return {};
+    unsigned seconds = 0;
+    const char *end = value + std::strlen(value);
+    const auto parsed = std::from_chars(value, end, seconds);
+    if (parsed.ec != std::errc{} || parsed.ptr != end)
+        return {};
+    return std::chrono::seconds(seconds);
 }
 }
 
@@ -591,6 +605,60 @@ int recover_source(Source *source, char *error, uint32_t error_capacity) {
                        requested);
 }
 
+int request_capture(Source *source, char *error, uint32_t capacity) {
+    if (source->capture_idle_timeout.count() == 0)
+        return 0;
+    source->last_capture_demand = std::chrono::steady_clock::now();
+    if (!source->capture_suspended)
+        return 0;
+    if (lt6911_lock_held()) {
+        set_error(error, capacity, "capture bridge is busy");
+        return -1;
+    }
+    if (open_source(source, &source->config, error, capacity, nullptr, true) != 0)
+        return -1;
+    source->capture_suspended = false;
+    source->last_capture_demand = std::chrono::steady_clock::now();
+    std::fprintf(stderr, "OneKVM: resumed idle MMF capture\n");
+    return 0;
+}
+
+Source *lock_idle_capture_source(std::unique_lock<std::mutex> &lock) {
+    if (!std::getenv("ONEKVM_MMF_CAPTURE_IDLE_SECONDS"))
+        return nullptr;
+    std::lock_guard<std::mutex> registry(g_edid_source_mutex);
+    Source *source = g_edid_source;
+    if (!source || source->capture_idle_timeout.count() == 0)
+        return nullptr;
+    lock = std::unique_lock<std::mutex>(source->mutex);
+    return source;
+}
+
+static bool capture_is_suspended(Source *source) {
+    if (source->capture_idle_timeout.count() == 0)
+        return false;
+    std::lock_guard<std::mutex> lock(source->mutex);
+    const auto now = std::chrono::steady_clock::now();
+    if (source->capture_suspended || !source->initialized || source->frame_pending ||
+        source->capture_live.load(std::memory_order_relaxed) ||
+        now - source->last_capture_demand < source->capture_idle_timeout)
+        return source->capture_suspended;
+    MmfControlLock control;
+    if (has_managed_encoder())
+        return false;
+    if (close_source(source) != 0) {
+        source->last_capture_demand = now;
+        std::fprintf(stderr, "OneKVM: could not suspend idle MMF capture\n");
+        return false;
+    }
+    source->capture_suspended = true;
+    source->awaiting_hdmi_timing.store(false, std::memory_order_relaxed);
+    source->hdmi_waiting_for_signal.store(false, std::memory_order_relaxed);
+    source->pending_receiver = {};
+    std::fprintf(stderr, "OneKVM: suspended idle MMF capture\n");
+    return true;
+}
+
 int reopen_source_for_input(Source *source, onekvm::InputResolution input,
                             char *error, uint32_t error_capacity,
                             bool force_pcie_reset = false,
@@ -1068,6 +1136,11 @@ void hdmi_watch_sleep(Source *source, std::chrono::milliseconds total,
 
 void hdmi_watch_loop(Source *source) {
     while (!source->hdmi_watch_stop.load(std::memory_order_relaxed)) {
+        if (capture_is_suspended(source)) {
+            hdmi_watch_sleep(source, std::chrono::seconds(1),
+                source->cached_signal.load(std::memory_order_relaxed));
+            continue;
+        }
         const uint64_t packed = source->cached_input_size.load(
             std::memory_order_acquire);
         const onekvm::InputResolution current{
@@ -1222,6 +1295,8 @@ int32_t source_create(const onekvm_video_source_config_v1 *config, void **result
         delete source;
         return -1;
     }
+    source->capture_idle_timeout = capture_idle_timeout(edid_caps);
+    source->last_capture_demand = std::chrono::steady_clock::now();
     ensure_hdmi_watch(source);
     *result = source;
     g_edid_source = source;
@@ -1238,6 +1313,8 @@ int with_edid_capture_stopped(int (*operation)(void *), void *context,
     }
     std::lock_guard<std::mutex> source_lock(source->mutex);
     MmfControlLock control;
+    if (source->capture_suspended)
+        return operation(context);
     const auto config = source->config;
     if (close_source(source)) {
         set_error(error, error_capacity, "stop MMF before EDID write");
@@ -1260,6 +1337,11 @@ int32_t source_reset(void *opaque, const onekvm_video_source_config_v1 *config,
         return -1;
     }
     std::lock_guard<std::mutex> lock(source->mutex);
+    if (source->capture_suspended) {
+        source->config = normalized_source_config(config);
+        publish_source_range(source->config);
+        return 0;
+    }
     if (!source->initialized) {
         return open_source(source, config, error, error_capacity);
     }
@@ -1373,6 +1455,8 @@ int32_t source_read(void *opaque, onekvm_video_frame_v1 *frame,
         return -1;
     }
     std::lock_guard<std::mutex> lock(source->mutex);
+    if (request_capture(source, error, error_capacity) != 0)
+        return -1;
     if (!source->initialized) {
         set_error(error, error_capacity, "source is not initialized");
         return -1;

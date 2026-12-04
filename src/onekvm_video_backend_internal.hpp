@@ -170,6 +170,9 @@ struct ONEKVM_VIDEO_INTERNAL Source {
     unsigned input_fps_samples = 0;
     std::atomic<bool> out_of_range{false};
     std::atomic<bool> capture_live{false};
+    std::chrono::seconds capture_idle_timeout{};
+    std::chrono::steady_clock::time_point last_capture_demand{};
+    bool capture_suspended = false;
     std::atomic<bool> hdmi_watch_stop{false};
     std::thread hdmi_watch;
 };
@@ -267,6 +270,11 @@ ONEKVM_VIDEO_INTERNAL int no_signal_frame(
 ONEKVM_VIDEO_INTERNAL int cached_signal_present(Source *source);
 ONEKVM_VIDEO_INTERNAL void stop_hdmi_watch(Source *source);
 ONEKVM_VIDEO_INTERNAL void ensure_hdmi_watch(Source *source);
+/* Source mutex held. Inactive status queries deliberately do not call this. */
+ONEKVM_VIDEO_INTERNAL int request_capture(Source *source, char *error, uint32_t capacity);
+ONEKVM_VIDEO_INTERNAL Source *lock_idle_capture_source(std::unique_lock<std::mutex> &lock);
+/* MMF control lock held. An allocated encoder may outlive its source reads. */
+ONEKVM_VIDEO_INTERNAL bool has_managed_encoder();
 
 ONEKVM_VIDEO_INTERNAL int32_t source_create(
     const onekvm_video_source_config_v1 *config, void **result,
@@ -324,6 +332,10 @@ ONEKVM_VIDEO_INTERNAL int32_t encoder_allocate(
     const onekvm_video_encoder_allocation_request_v1 *request,
     void **encoder, onekvm_video_encoder_allocation_v1 *allocation,
     char *error, uint32_t error_capacity);
+ONEKVM_VIDEO_INTERNAL int32_t allocate_capture_encoder(
+    const onekvm_video_encoder_allocation_request_v1 *request,
+    void **encoder, onekvm_video_encoder_allocation_v1 *allocation,
+    char *error, uint32_t error_capacity, bool capture_locked);
 ONEKVM_VIDEO_INTERNAL int32_t encoder_allocation(
     void *encoder, onekvm_video_encoder_allocation_v1 *allocation,
     char *error, uint32_t error_capacity);
