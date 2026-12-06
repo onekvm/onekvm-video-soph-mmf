@@ -5,8 +5,9 @@ PR = "r37"
 
 FILESEXTRAPATHS:prepend := "${THISDIR}/files/mmf-modules:"
 
+ONEKVM_COMPONENT_GIT_URI ??= "git://github.com/onekvm/osdrv-sg200x.git;protocol=https;branch=sg200x-dev"
 SRC_URI = " \
-    git:///sources/osdrv-sg200x;protocol=file;branch=sg200x-dev \
+    ${ONEKVM_COMPONENT_GIT_URI} \
     file://soph-clock-cooling.conf \
     file://load-onekvm-video-soph-mmf-modules \
     file://load-onekvm-video-soph-mmf-optional-modules \

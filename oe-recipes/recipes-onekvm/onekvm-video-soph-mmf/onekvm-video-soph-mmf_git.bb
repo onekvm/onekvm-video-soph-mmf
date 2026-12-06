@@ -1,6 +1,7 @@
 SUMMARY = "Sophgo MMF native video backend for OneKVM"
 HOMEPAGE = "https://github.com/onekvm/onekvm-video-soph-mmf"
-LICENSE = "CLOSED"
+LICENSE = "GPL-3.0-only"
+LIC_FILES_CHKSUM = "file://LICENSE;md5=1ebbd3e34237af26da5dc08a4e440464"
 PV = "0.2.0"
 PR = "r4"
 OPKGBUILDCMD = "opkg-build -Z gzip"

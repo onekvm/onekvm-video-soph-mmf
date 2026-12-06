@@ -56,7 +56,7 @@ namespace onekvm::mmf {
 #define MMF_VENC_DEFAULT_MAX_I_QP	46
 /* AVBR target = MaxBitRate × motBitRatio × ChangePos.
  * motBitRatio = minPercent + (100 - minPercent) × MotionLv / 255.
- * H.264 Coda on 107 leaves MotionLv at 0 (picMotionLevel never
+ * H.264 Coda on NanoKVM PCIe leaves MotionLv at 0 (picMotionLevel never
  * updates), so this is always still-mode: target = Max × percent × 90%.
  * MaxStillQP 32 locked ~3 Mbps / QP32 regardless of the UI ceiling, so
  * the bitrate slider and window-drag both failed (HwEncTime ~9 ms).

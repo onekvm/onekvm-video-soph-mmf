@@ -157,10 +157,10 @@ bool wait_for_pcie_timing(onekvm::InputResolution previous, int fps,
     unsigned samples = 0;
     bool old_timing_departed = false;
     do {
-        /* 139 queries the HDMI receiver before restarting CIF. On PCIe the
-           receiver's active size appears before CSI and before 0x86a3 says
-           locked. Only use that early size while VI is stopped, and require
-           two matching snapshots before arming the new receiver. */
+        /* PicoKVM queries the HDMI receiver before restarting CIF. On PCIe,
+           the receiver's active size appears before CSI and before 0x86a3
+           says locked. Only use that early size while VI is stopped, and
+           require two matching snapshots before arming the new receiver. */
         bool receiver_locked = false;
         if (read_hdmi_timing(last_csi, last_hdmi, false, true,
                              &receiver_locked)) {
@@ -687,8 +687,8 @@ int reopen_source_for_input(Source *source, onekvm::InputResolution input,
             return -1;
         }
         source_closed = true;
-        /* Match 139's restart path: compare new timings with the geometry
-           actually used by the old capture, not the watcher's next guess. */
+        /* Match PicoKVM: compare new timings with the old capture geometry
+           even if the watcher has already estimated a new size. */
         fresh_timing = wait_for_pcie_timing(
             previous_input, fps, true,
             std::chrono::steady_clock::now() + kPcieHDMIPassiveProbeWindow,
