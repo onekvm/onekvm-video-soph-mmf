@@ -1,15 +1,19 @@
 [Unit]
 Description=Load OneKVM Sophgo MMF kernel modules
-# soph_* live in the immutable rootfs. Start as soon as local-fs is up so
-# Core can attach video on the first try instead of waiting for notify.
-Requires=onekvm-capture-chip-init.service
-After=local-fs.target onekvm-capture-chip-init.service
+# The Web UI comes first on this single-core machine: load after Core is
+# ready, using only CPU time that Core and the first login leave idle. Core's
+# video source waits for these modules and for the LT6911 lock the loader
+# holds until the bridge is prepared.
+After=local-fs.target onekvm.service
+# The A/B slot health check runs once the video modules are loaded.
+Before=onekvm-rauc-health.service
 
 [Service]
 Type=oneshot
+StartupCPUWeight=idle
 ExecStart=/usr/libexec/onekvm/load-video-soph-mmf-modules
 RemainAfterExit=yes
 
 [Install]
-WantedBy=onekvm.service
+WantedBy=local-fs.target
 Alias=onekvm-device-nanokvm-mmf-modules.service
