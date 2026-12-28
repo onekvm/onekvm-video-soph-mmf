@@ -1,0 +1,33 @@
+name: Video backend host tests
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: mmf-host-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  host-tests:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - name: Configure host tests
+        run: |
+          cmake -S . -B build/host \
+            -DBUILD_TESTING=ON \
+            -DONEKVM_BUILD_MMF_BACKEND=OFF \
+            -DONEKVM_BUILD_V4L2_BACKEND=OFF \
+            -DONEKVM_USE_VENDOR_TUNE_FLAGS=OFF
+      - name: Build tests
+        run: cmake --build build/host --parallel 4
+      - name: Run tests
+        run: ctest --test-dir build/host --output-on-failure --no-tests=error
