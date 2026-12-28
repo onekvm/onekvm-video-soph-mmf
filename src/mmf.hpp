@@ -86,6 +86,22 @@ struct H26xEncoderConfig {
     bool full_range;
 };
 
+// Zero allows unlimited consecutive PSKIPs. Count how many refreshes at
+// 1 bit per 8 pixels would fit in one second. In the lower tier, reserve
+// one share for larger pictures. This never forces an IDR.
+inline uint32_t hevc_skip_limit(const H26xEncoderConfig &cfg)
+{
+	if (!cfg.frame_skip || cfg.codec != H26xCodec::H265 || cfg.bitrate_kbps <= 0 ||
+	    cfg.width <= 0 || cfg.height <= 0 || cfg.output_fps <= 0)
+		return 0;
+	const auto pixels = static_cast<uint64_t>(cfg.width) * cfg.height;
+	const auto budget = static_cast<uint64_t>(cfg.bitrate_kbps) * 8000;
+	if (budget < 3 * pixels)
+		return 0;
+	const int refreshes = budget >= 4 * pixels ? 4 : 2;
+	return cfg.output_fps > refreshes ? static_cast<uint32_t>((cfg.output_fps - 1) / refreshes) : 1u;
+}
+
 struct RateControl {
     int initial_qp;
     int min_qp;

@@ -415,7 +415,7 @@ static CVI_S32 _set_venc_frame_lost(int ch, const H26xEncoderConfig *cfg)
 
 	fl.bFrmLostOpen = cfg->frame_skip ? CVI_TRUE : CVI_FALSE;
 	fl.enFrmLostMode = FRMLOST_PSKIP;
-	fl.u32EncFrmGaps = 0; /* no limit on consecutive skips */
+	fl.u32EncFrmGaps = hevc_skip_limit(*cfg);
 	fl.u32FrmLostBpsThr = std::max<CVI_U32>(
 		64000, static_cast<CVI_U32>(cfg->bitrate_kbps) * per_kbps);
 	const CVI_S32 ret = CVI_VENC_SetFrameLostStrategy(ch, &fl);
@@ -1565,10 +1565,12 @@ static int apply_h26x_rate_control(int ch, int output_fps, int gop,
 			printf("CVI_VENC_SetChnAttr [%d] rc failed with %d\n", ch, ret);
 			return ret;
 		}
+		const auto old_skip_limit = hevc_skip_limit(cfg);
 		cfg.output_fps = output_fps;
 		cfg.gop = gop;
-		/* The skip threshold follows the bitrate. */
-		if (bitrate_kbps != cfg.bitrate_kbps || frame_skip != cfg.frame_skip) {
+		/* The threshold follows the bitrate and the skip limit follows fps. */
+		if (bitrate_kbps != cfg.bitrate_kbps || frame_skip != cfg.frame_skip ||
+		    old_skip_limit != hevc_skip_limit(cfg)) {
 			H26xEncoderConfig next = cfg;
 			next.bitrate_kbps = bitrate_kbps;
 			next.frame_skip = frame_skip;
