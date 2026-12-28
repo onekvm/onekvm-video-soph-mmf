@@ -105,8 +105,22 @@ VBR 的 `MaxBitRate` 是码控目标，不能作为实际输出流量的硬上�
 诊断，不能代替同条件、真实播放器下的延迟收益表。
 
 H.264 的新 `MaxBitRate` 从下一帧进入码控（osdrv `495d985` 起的 `soph_vc_driver`）。
-此前要等下一个自然 GOP 起点：GOP 300 时最长 5 s，强制 IDR 还会把计数清零。H.265 AVBR
-每个统计周期（≤ 20 帧）重算。上限低于画面在 QP 48 下所需码率时，只靠 QP 压不住，所以有上限（手动码率或自动码率给出的上限）
+此前要等下一个自然 GOP 起点，GOP 300 时最长 5 s，强制 IDR 还会把计数清零。
+旧版 H.265 AVBR 由运动和场景统计触发重算，静止画面可能延迟应用新上限。
+支持在线更新帧内 QP 的驱动在处理下一帧时也会检查码率上限是否变化。
+
+MMF 的 H.265 AVBR NormalP 通道可试用自适应关键帧压缩。启动服务前设置
+`ONEKVM_HEVC_ADAPTIVE_INTRA_QP=1`，创建编码通道时还需读到
+`/sys/module/soph_vc_driver/parameters/hevc_live_intra_qp` 为 `Y`。
+缺少任一条件都保留原来的 `s32IPQpDelta=2`。仅在 1920×1080、输出 60 FPS、
+有正码率上限且未显式设置初始、最小或最大 QP 时生效。上限降到 2000 kbit/s
+及以下时，P 帧与 I 帧的 QP 差改为 −8，增大 I 帧压缩强度。上限达到
+2400 kbit/s 或退出适用范围时恢复 +2。中间区间沿用当前值，新通道从 +2 开始。
+reader 通过同一次 `SetChnAttr` 提交上限和偏移，保持 GOP 模式与参考帧链。
+手动上限和自动上限走同一路径，所有共享该通道的观看者都会看到画质变化。
+这一策略可能降低小字清晰度，验证时须同时检查关键帧字节数、时码更新和恢复后的延迟。
+
+上限低于画面在 QP 48 下所需码率时，只靠 QP 压不住，所以有上限（手动码率或自动码率给出的上限）
 时开启厂商 PSKIP 跳帧。码率缓冲超出约 1.1 s（H.264）/ 1.2 s（H.265）的上限码量时，
 编码器可以发送重复上帧的跳过帧。解码帧数会继续增加，画面内容可能长时间不变。
 MMF 的 H.265 路径按输出像素数和码率上限限制连续跳过的次数。每像素每秒预算达到
@@ -261,7 +275,10 @@ H.264 用 VBR（Coda 的 AVBR `MotionLv` 不更新，静帧 QP 钳死、live 改
 驱动 CreateChn 默认也曾是 `FrmLostOpen=1`、`MaxStillQP=1`、`ChangePos` 下限 50。
 不要把 `MaxStillQP` 设成 1。
 `MinStillPercent=5` / `MaxStillQP=40` 会把静帧压到 200–300 kbps，画面发糊。
-H.265 走 WAVE4 固件 RC（`cviRcEn=0` / `hostPicRCEnable=0`）。静帧/运动只在目标码率或 MaxQP 真变时发 `ENC_SET_PARA_CHANGE`（`W4_CMD_ENC_RC_TARGET_RATE`）。记录见 `docs/avbr-wave4-firmware-rc.md`。
+H.265 走 WAVE4 固件 RC（`cviRcEn=0` / `hostPicRCEnable=0`）。目标码率、帧率、
+MaxQP 或帧内 QP 偏移的变化可合并为一次 `ENC_SET_PARA_CHANGE`。
+固件的 `intraQpOffset` 与 NormalP 的 `s32IPQpDelta` 符号相反。
+驱动读回值表示通道请求，验证实际效果还需检查压缩后的帧。
 
 ## CSIBDG 与画面宽
 

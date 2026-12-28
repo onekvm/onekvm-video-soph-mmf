@@ -108,6 +108,24 @@ struct RateControl {
     int max_qp;
 };
 
+constexpr int kDefaultIpQpDelta = 2;
+constexpr int kConstrainedIpQpDelta = -8;
+
+// NormalP expresses P minus I. Keep separate entry and exit thresholds so
+// small changes to the ceiling do not alternate sharp and soft keyframes.
+inline int hevc_ip_qp_delta(const H26xEncoderConfig &cfg, const RateControl &rc,
+                           int previous)
+{
+	if (cfg.codec != H26xCodec::H265 || cfg.width != 1920 || cfg.height != 1080 ||
+	    cfg.output_fps != 60 || !cfg.frame_skip || cfg.bitrate_kbps <= 0 ||
+	    rc.initial_qp || rc.min_qp || rc.max_qp)
+		return kDefaultIpQpDelta;
+	if (cfg.bitrate_kbps <= 2000 ||
+	    (cfg.bitrate_kbps < 2400 && previous == kConstrainedIpQpDelta))
+		return kConstrainedIpQpDelta;
+	return kDefaultIpQpDelta;
+}
+
 // init sys
 /* Reclaim a multimedia generation left by a previous process before touching
    LT6911.  This is intentionally separate from initialize(): the bridge must

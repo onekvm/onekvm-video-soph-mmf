@@ -35,6 +35,14 @@ OneKVM Backend ABI，并把厂商 MMF 实现留在独立动态库里，避免 `o
 [v4l2-backend.md](v4l2-backend.md)。本项目使用独立
 CMake，不依赖 MaixCDK。
 
+## 自适应关键帧压缩
+
+`soph-mmf.so` 默认关闭此选项。设置 `ONEKVM_HEVC_ADAPTIVE_INTRA_QP=1`
+并使用报告 `hevc_live_intra_qp=Y` 的驱动后，1080p60 H.265 在使用默认 QP
+且手动或自动码率上限降到 2000 kbit/s 及以下时加强关键帧压缩。
+上限达到 2400 kbit/s 或取消限制时恢复。共享该通道的所有观看者都可能看到小字变模糊。
+详见 [视频流水线](video-pipeline.md)。
+
 ## 分辨率处理
 
 HDMI 输入检测与 OneKVM 视频输出相互独立。LT6911 输入不是模式白名单：

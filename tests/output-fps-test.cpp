@@ -89,5 +89,34 @@ int main()
 	if (hevc_skip_limit(cfg) != 14) return 53;
 	cfg.codec = H26xCodec::H264;
 	if (hevc_skip_limit(cfg) != 0) return 54;
+
+	cfg.output_fps = 60;
+	if (hevc_ip_qp_delta(cfg, {}, -8) != 2) return 55;
+	cfg.codec = H26xCodec::H265;
+	cfg.bitrate_kbps = 2001;
+	if (hevc_ip_qp_delta(cfg, {}, 2) != 2) return 56;
+	cfg.bitrate_kbps = 2000;
+	int delta = hevc_ip_qp_delta(cfg, {}, 2);
+	if (delta != -8) return 57;
+	cfg.bitrate_kbps = 2399;
+	delta = hevc_ip_qp_delta(cfg, {}, delta);
+	if (delta != -8) return 58;
+	cfg.bitrate_kbps = 2400;
+	if (hevc_ip_qp_delta(cfg, {}, delta) != 2) return 59;
+	cfg.bitrate_kbps = 0;
+	if (hevc_ip_qp_delta(cfg, {}, delta) != 2) return 60;
+	cfg.bitrate_kbps = 1200;
+	if (hevc_ip_qp_delta(cfg, {22, 0, 0}, delta) != 2) return 61;
+	if (hevc_ip_qp_delta(cfg, {0, 15, 0}, delta) != 2) return 62;
+	if (hevc_ip_qp_delta(cfg, {0, 0, 48}, delta) != 2) return 63;
+	cfg.frame_skip = false;
+	if (hevc_ip_qp_delta(cfg, {}, delta) != 2) return 64;
+	cfg.frame_skip = true;
+	cfg.output_fps = 30;
+	if (hevc_ip_qp_delta(cfg, {}, delta) != 2) return 65;
+	cfg.output_fps = 60;
+	cfg.width = 1280;
+	cfg.height = 720;
+	if (hevc_ip_qp_delta(cfg, {}, delta) != 2) return 66;
 	return 0;
 }

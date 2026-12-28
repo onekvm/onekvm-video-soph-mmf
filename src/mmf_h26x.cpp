@@ -10,6 +10,7 @@
 #include <cerrno>
 #include <chrono>
 #include <condition_variable>
+#include <cstdlib>
 #include <cstring>
 #include <deque>
 #include <mutex>
@@ -279,7 +280,7 @@ static void _set_venc_common_attr(VENC_CHN_ATTR_S *attr, const H26xEncoderConfig
 	   (EncodedFrame++) but never queues them for GetStream (LeftFrm=0). */
 	attr->stVencAttr.bIsoSendFrmEn = CVI_FALSE;
 	attr->stGopAttr.enGopMode = VENC_GOPMODE_NORMALP;
-	attr->stGopAttr.stNormalP.s32IPQpDelta = 2;
+	attr->stGopAttr.stNormalP.s32IPQpDelta = kDefaultIpQpDelta;
 }
 
 static void _set_h264_vbr_attr(VENC_CHN_ATTR_S *attr, const H26xEncoderConfig *cfg)
@@ -458,6 +459,21 @@ static CVI_S32 _set_h26x_vui(int ch, const H26xEncoderConfig *cfg)
 	return ret;
 }
 
+static bool adaptive_intra_qp_enabled()
+{
+	const char *opt = std::getenv("ONEKVM_HEVC_ADAPTIVE_INTRA_QP");
+	if (!opt || std::strcmp(opt, "1") != 0)
+		return false;
+	// Older drivers ignore live GOP attributes. Never change the starting
+	// delta unless a later bitrate update can also undo it.
+	FILE *cap = std::fopen("/sys/module/soph_vc_driver/parameters/hevc_live_intra_qp", "r");
+	if (!cap)
+		return false;
+	const int value = std::fgetc(cap);
+	std::fclose(cap);
+	return value == 'Y';
+}
+
 static int create_h26x_channel(int ch, const H26xEncoderConfig &config,
 	const RateControl &rate_control)
 {
@@ -481,6 +497,10 @@ static int create_h26x_channel(int ch, const H26xEncoderConfig &config,
 		_set_h265_avbr_attr(&attr, cfg);
 	else
 		_set_h264_vbr_attr(&attr, cfg);
+
+	const bool adaptive = cfg->codec == H26xCodec::H265 && adaptive_intra_qp_enabled();
+	if (adaptive)
+		attr.stGopAttr.stNormalP.s32IPQpDelta = hevc_ip_qp_delta(config, *rc, kDefaultIpQpDelta);
 
 	CVI_S32 ret = CVI_VENC_CreateChn(ch, &attr);
 	if (ret != CVI_SUCCESS) {
@@ -506,6 +526,7 @@ static int create_h26x_channel(int ch, const H26xEncoderConfig &config,
 	info->stream.pstPack = info->packs;
 	memcpy(&info->cfg, cfg, sizeof(*cfg));
 	info->rate_control = *rc;
+	info->adaptive_intra_qp = adaptive;
 	info->initialized = 1;
 	info->receiver_started = 0;
 	g_runtime.h26x_encoder_active = 1;
@@ -1518,7 +1539,8 @@ static int apply_h26x_rate_control(int ch, int output_fps, int gop,
 		return -1;
 	if (mask == 0)
 		return 0;
-	H26xEncoderConfig &cfg = g_runtime.h26x_encoders[ch].cfg;
+	auto &encoder = g_runtime.h26x_encoders[ch];
+	H26xEncoderConfig &cfg = encoder.cfg;
 	if ((mask & kH26xRcFpsGop) != 0) {
 		output_fps = clamp_output_fps(output_fps, cfg.width, cfg.height);
 		if (output_fps <= 0)
@@ -1536,7 +1558,14 @@ static int apply_h26x_rate_control(int ch, int output_fps, int gop,
 		frame_skip = cfg.frame_skip;
 	}
 
+	const RateControl rc = (mask & kH26xRcQp) != 0 ?
+		RateControl{initial_qp, min_qp, max_qp} : encoder.rate_control;
 	if ((mask & (kH26xRcFpsGop | kH26xRcBitrate)) != 0) {
+		H26xEncoderConfig next = cfg;
+		next.output_fps = output_fps;
+		next.gop = gop;
+		next.bitrate_kbps = bitrate_kbps;
+		next.frame_skip = frame_skip;
 		VENC_CHN_ATTR_S attr{};
 		CVI_S32 ret = CVI_VENC_GetChnAttr(ch, &attr);
 		if (ret != CVI_SUCCESS) {
@@ -1557,6 +1586,10 @@ static int apply_h26x_rate_control(int ch, int output_fps, int gop,
 			attr.stRcAttr.stH265AVbr.fr32DstFrameRate = output_fps;
 			attr.stRcAttr.stH265AVbr.u32Gop = static_cast<CVI_U32>(gop);
 			attr.stRcAttr.stH265AVbr.u32MaxBitRate = bitrate_kbps;
+			if (encoder.adaptive_intra_qp && attr.stGopAttr.enGopMode == VENC_GOPMODE_NORMALP) {
+				auto &delta = attr.stGopAttr.stNormalP.s32IPQpDelta;
+				delta = hevc_ip_qp_delta(next, rc, delta);
+			}
 		} else {
 			return -1;
 		}
@@ -1565,35 +1598,24 @@ static int apply_h26x_rate_control(int ch, int output_fps, int gop,
 			printf("CVI_VENC_SetChnAttr [%d] rc failed with %d\n", ch, ret);
 			return ret;
 		}
-		const auto old_skip_limit = hevc_skip_limit(cfg);
-		cfg.output_fps = output_fps;
-		cfg.gop = gop;
 		/* The threshold follows the bitrate and the skip limit follows fps. */
-		if (bitrate_kbps != cfg.bitrate_kbps || frame_skip != cfg.frame_skip ||
-		    old_skip_limit != hevc_skip_limit(cfg)) {
-			H26xEncoderConfig next = cfg;
-			next.bitrate_kbps = bitrate_kbps;
-			next.frame_skip = frame_skip;
-			if (_set_venc_frame_lost(ch, &next) == CVI_SUCCESS)
-				cfg.frame_skip = frame_skip;
-		}
-		cfg.bitrate_kbps = bitrate_kbps;
+		if ((bitrate_kbps != cfg.bitrate_kbps || frame_skip != cfg.frame_skip ||
+		     hevc_skip_limit(cfg) != hevc_skip_limit(next)) &&
+		    _set_venc_frame_lost(ch, &next) != CVI_SUCCESS)
+			next.frame_skip = cfg.frame_skip;
+		cfg = next;
 		printf("OneKVM: VENC ch %d fps %d gop %d bitrate %d kbps%s\n",
 			ch, output_fps, gop, bitrate_kbps,
 			cfg.frame_skip ? " (skip over cap)" : "");
 	}
 
-	const auto &current_rc = g_runtime.h26x_encoders[ch].rate_control;
+	const auto &current_rc = encoder.rate_control;
 	if ((mask & kH26xRcQp) == 0 ||
 	    (initial_qp == current_rc.initial_qp && min_qp == current_rc.min_qp && max_qp == current_rc.max_qp))
 		return 0;
-	RateControl rc{};
-	rc.initial_qp = initial_qp;
-	rc.min_qp = min_qp;
-	rc.max_qp = max_qp;
 	const int ret = _set_venc_rc_param(ch, &cfg, &rc);
 	if (ret == 0) {
-		g_runtime.h26x_encoders[ch].rate_control = rc;
+		encoder.rate_control = rc;
 	}
 	return ret;
 }
