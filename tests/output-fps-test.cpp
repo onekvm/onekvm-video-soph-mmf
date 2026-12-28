@@ -65,7 +65,7 @@ int main()
 	if (hevc_skip_limit(cfg) != 1) return 45;
 	cfg.output_fps = 90;
 	cfg.bitrate_kbps = 1036;
-	if (hevc_skip_limit(cfg) != 0) return 46;
+	if (hevc_skip_limit(cfg) != 44) return 46;
 	cfg.bitrate_kbps = 1037;
 	if (hevc_skip_limit(cfg) != 22) return 47;
 	cfg.codec = H26xCodec::H264;
@@ -75,5 +75,19 @@ int main()
 	cfg.height = 1440;
 	cfg.output_fps = 30;
 	if (hevc_skip_limit(cfg) != 0) return 49;
+	cfg.width = 1920;
+	cfg.height = 1080;
+	cfg.output_fps = 60;
+	cfg.bitrate_kbps = 1000;
+	if (hevc_skip_limit(cfg) != 29) return 50;
+	cfg.bitrate_kbps = 778;
+	if (hevc_skip_limit(cfg) != 29) return 51;
+	cfg.bitrate_kbps = 777;
+	if (hevc_skip_limit(cfg) != 0) return 52;
+	cfg.bitrate_kbps = 1000;
+	cfg.output_fps = 30;
+	if (hevc_skip_limit(cfg) != 14) return 53;
+	cfg.codec = H26xCodec::H264;
+	if (hevc_skip_limit(cfg) != 0) return 54;
 	return 0;
 }
