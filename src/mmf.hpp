@@ -84,7 +84,10 @@ struct H26xEncoderConfig {
     bool frame_skip;
     /* VUI video_full_range_flag; BT.709 colour is always signalled. */
     bool full_range;
+    bool adaptive_compression;
 };
+
+bool hevc_live_intra_qp_supported();
 
 // Zero allows unlimited consecutive PSKIPs. Count how many refreshes at
 // 1 bit per 8 pixels would fit in one second. In the lower tier, reserve
@@ -116,7 +119,7 @@ constexpr int kConstrainedIpQpDelta = -8;
 inline int hevc_ip_qp_delta(const H26xEncoderConfig &cfg, const RateControl &rc,
                            int previous)
 {
-	if (cfg.codec != H26xCodec::H265 || cfg.width != 1920 || cfg.height != 1080 ||
+	if (!cfg.adaptive_compression || cfg.codec != H26xCodec::H265 || cfg.width != 1920 || cfg.height != 1080 ||
 	    cfg.output_fps != 60 || !cfg.frame_skip || cfg.bitrate_kbps <= 0 ||
 	    rc.initial_qp || rc.min_qp || rc.max_qp)
 		return kDefaultIpQpDelta;
@@ -278,7 +281,7 @@ int release_h26x_packet(int ch);
 int request_h26x_idr(int ch);
 int set_h26x_output_fps(int ch, int output_fps, int gop);
 int set_h26x_rate_control(int ch, int output_fps, int gop, int bitrate_kbps,
-	int initial_qp, int min_qp, int max_qp, bool frame_skip);
+	int initial_qp, int min_qp, int max_qp, bool frame_skip, bool adaptive_compression);
 int bind_h26x_to_capture(int ch, int vpss_group, int vpss_channel);
 int rebind_h26x_to_vpss(int ch);
 bool h26x_bound_to_vi(int ch);

@@ -180,6 +180,7 @@ struct ONEKVM_VIDEO_INTERNAL Source {
 struct ONEKVM_VIDEO_INTERNAL Encoder {
     std::mutex mutex;
     onekvm_video_encoder_config_v1 config{};
+    bool adaptive_compression = false;
     int codec_type = 2;
     int channel = -1;
     int width = 0;

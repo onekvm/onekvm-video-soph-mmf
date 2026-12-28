@@ -48,6 +48,7 @@ struct H26xReader {
 	std::atomic<int> pending_gop{0};
 	std::atomic<int> pending_bitrate_kbps{0};
 	std::atomic<bool> pending_frame_skip{false};
+	std::atomic<bool> pending_adaptive_compression{false};
 	std::atomic<int> pending_initial_qp{0};
 	std::atomic<int> pending_min_qp{0};
 	std::atomic<int> pending_max_qp{0};
@@ -459,11 +460,8 @@ static CVI_S32 _set_h26x_vui(int ch, const H26xEncoderConfig *cfg)
 	return ret;
 }
 
-static bool adaptive_intra_qp_enabled()
+bool hevc_live_intra_qp_supported()
 {
-	const char *opt = std::getenv("ONEKVM_HEVC_ADAPTIVE_INTRA_QP");
-	if (!opt || std::strcmp(opt, "1") != 0)
-		return false;
 	// Older drivers ignore live GOP attributes. Never change the starting
 	// delta unless a later bitrate update can also undo it.
 	FILE *cap = std::fopen("/sys/module/soph_vc_driver/parameters/hevc_live_intra_qp", "r");
@@ -498,8 +496,7 @@ static int create_h26x_channel(int ch, const H26xEncoderConfig &config,
 	else
 		_set_h264_vbr_attr(&attr, cfg);
 
-	const bool adaptive = cfg->codec == H26xCodec::H265 && adaptive_intra_qp_enabled();
-	if (adaptive)
+	if (cfg->codec == H26xCodec::H265 && cfg->adaptive_compression)
 		attr.stGopAttr.stNormalP.s32IPQpDelta = hevc_ip_qp_delta(config, *rc, kDefaultIpQpDelta);
 
 	CVI_S32 ret = CVI_VENC_CreateChn(ch, &attr);
@@ -526,7 +523,6 @@ static int create_h26x_channel(int ch, const H26xEncoderConfig &config,
 	info->stream.pstPack = info->packs;
 	memcpy(&info->cfg, cfg, sizeof(*cfg));
 	info->rate_control = *rc;
-	info->adaptive_intra_qp = adaptive;
 	info->initialized = 1;
 	info->receiver_started = 0;
 	g_runtime.h26x_encoder_active = 1;
@@ -1533,7 +1529,7 @@ constexpr uint32_t kH26xRcQp = 1u << 2;
 
 static int apply_h26x_rate_control(int ch, int output_fps, int gop,
 	int bitrate_kbps, int initial_qp, int min_qp, int max_qp, bool frame_skip,
-	uint32_t mask)
+	bool adaptive_compression, uint32_t mask)
 {
 	if (ch < 0 || ch >= MMF_VENC_MAX_CHN || !g_runtime.h26x_encoders[ch].initialized)
 		return -1;
@@ -1566,6 +1562,8 @@ static int apply_h26x_rate_control(int ch, int output_fps, int gop,
 		next.gop = gop;
 		next.bitrate_kbps = bitrate_kbps;
 		next.frame_skip = frame_skip;
+		if ((mask & kH26xRcQp) != 0)
+			next.adaptive_compression = adaptive_compression;
 		VENC_CHN_ATTR_S attr{};
 		CVI_S32 ret = CVI_VENC_GetChnAttr(ch, &attr);
 		if (ret != CVI_SUCCESS) {
@@ -1586,7 +1584,9 @@ static int apply_h26x_rate_control(int ch, int output_fps, int gop,
 			attr.stRcAttr.stH265AVbr.fr32DstFrameRate = output_fps;
 			attr.stRcAttr.stH265AVbr.u32Gop = static_cast<CVI_U32>(gop);
 			attr.stRcAttr.stH265AVbr.u32MaxBitRate = bitrate_kbps;
-			if (encoder.adaptive_intra_qp && attr.stGopAttr.enGopMode == VENC_GOPMODE_NORMALP) {
+			// The first update after disabling must undo the old low-band delta.
+			if ((cfg.adaptive_compression || next.adaptive_compression) &&
+			    attr.stGopAttr.enGopMode == VENC_GOPMODE_NORMALP) {
 				auto &delta = attr.stGopAttr.stNormalP.s32IPQpDelta;
 				delta = hevc_ip_qp_delta(next, rc, delta);
 			}
@@ -1637,7 +1637,7 @@ int set_h26x_output_fps(int ch, int output_fps, int gop)
 }
 
 int set_h26x_rate_control(int ch, int output_fps, int gop, int bitrate_kbps,
-	int initial_qp, int min_qp, int max_qp, bool frame_skip)
+	int initial_qp, int min_qp, int max_qp, bool frame_skip, bool adaptive_compression)
 {
 	if (ch < 0 || ch >= MMF_VENC_MAX_CHN)
 		return -1;
@@ -1655,6 +1655,7 @@ int set_h26x_rate_control(int ch, int output_fps, int gop, int bitrate_kbps,
 	reader.pending_initial_qp.store(initial_qp, std::memory_order_relaxed);
 	reader.pending_min_qp.store(min_qp, std::memory_order_relaxed);
 	reader.pending_max_qp.store(max_qp, std::memory_order_relaxed);
+	reader.pending_adaptive_compression.store(adaptive_compression, std::memory_order_relaxed);
 	uint32_t mask = kH26xRcFpsGop | kH26xRcQp;
 	if (bitrate_kbps > 0)
 		mask |= kH26xRcBitrate;
@@ -1805,6 +1806,7 @@ int start_h26x_reader(int ch, bool request_idr)
 					    self.pending_min_qp.load(std::memory_order_relaxed),
 					    self.pending_max_qp.load(std::memory_order_relaxed),
 					    self.pending_frame_skip.load(std::memory_order_relaxed),
+					    self.pending_adaptive_compression.load(std::memory_order_relaxed),
 					    rc_mask) == 0 && timing_changed)
 					self.want_idr.store(true, std::memory_order_relaxed);
 			}

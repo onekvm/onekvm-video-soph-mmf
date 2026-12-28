@@ -91,6 +91,7 @@ int main()
 	if (hevc_skip_limit(cfg) != 0) return 54;
 
 	cfg.output_fps = 60;
+	cfg.adaptive_compression = true;
 	if (hevc_ip_qp_delta(cfg, {}, -8) != 2) return 55;
 	cfg.codec = H26xCodec::H265;
 	cfg.bitrate_kbps = 2001;
@@ -98,6 +99,10 @@ int main()
 	cfg.bitrate_kbps = 2000;
 	int delta = hevc_ip_qp_delta(cfg, {}, 2);
 	if (delta != -8) return 57;
+	cfg.adaptive_compression = false;
+	if (hevc_ip_qp_delta(cfg, {}, delta) != 2) return 67;
+	cfg.adaptive_compression = true;
+	if (hevc_ip_qp_delta(cfg, {}, 2) != -8) return 68;
 	cfg.bitrate_kbps = 2399;
 	delta = hevc_ip_qp_delta(cfg, {}, delta);
 	if (delta != -8) return 58;

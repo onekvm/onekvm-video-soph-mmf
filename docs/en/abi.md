@@ -37,6 +37,15 @@ query time so Core can reject the backend during load.
 `INTERRUPT_READ` is not implemented (`source_interrupt` is `nullptr`).
 Status/SSE paths must not `GetFrame`, `GetStream`, or dump procfs.
 
+### Adaptive compression
+
+Only the MMF runtime with live intra-QP support advertises `ADAPTIVE_COMPRESSION_H265`
+(bit 22). For `encoder_create` and `encoder_reset`, callers can pass the first
+member of `onekvm_video_encoder_options_v1` with `base.struct_size` set to the
+size of the whole options structure. Set `adaptive_compression` to 1 to allow
+stronger compression under a low bitrate ceiling and 0 to restore the default.
+The allocation request still embeds the original 40-byte configuration.
+
 ### Advertised formats
 
 The ABI table lists common output profiles. It is not an HDMI input

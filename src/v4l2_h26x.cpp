@@ -983,8 +983,13 @@ int request_h26x_idr(int ch)
 	return g_sessions[ch].node.set_control(V4L2_CID_MPEG_VIDEO_FORCE_KEY_FRAME, 0) == 0 ? 0 : -1;
 }
 
+bool hevc_live_intra_qp_supported()
+{
+	return false;
+}
+
 int set_h26x_rate_control(int ch, int output_fps, int gop, int bitrate_kbps, int initial_qp,
-			  int min_qp, int max_qp, bool frame_skip)
+			  int min_qp, int max_qp, bool frame_skip, bool /* adaptive_compression */)
 {
 	if (!valid_channel(ch) || output_fps <= 0)
 		return -1;

@@ -109,10 +109,11 @@ H.264 的新 `MaxBitRate` 从下一帧进入码控（osdrv `495d985` 起的 `sop
 旧版 H.265 AVBR 由运动和场景统计触发重算，静止画面可能延迟应用新上限。
 支持在线更新帧内 QP 的驱动在处理下一帧时也会检查码率上限是否变化。
 
-MMF 的 H.265 AVBR NormalP 通道可试用自适应关键帧压缩。启动服务前设置
-`ONEKVM_HEVC_ADAPTIVE_INTRA_QP=1`，创建编码通道时还需读到
-`/sys/module/soph_vc_driver/parameters/hevc_live_intra_qp` 为 `Y`。
-缺少任一条件都保留原来的 `s32IPQpDelta=2`。仅在 1920×1080、输出 60 FPS、
+MMF 的 H.265 AVBR NormalP 通道支持在线开关自适应压缩，默认关闭。
+仅当 `/sys/module/soph_vc_driver/parameters/hevc_live_intra_qp` 为 `Y` 时
+声明 H.265 能力。V4L2 和旧模块均不声明。配置扩展的 `adaptive_compression`
+优先，旧调用方仍可用 `ONEKVM_HEVC_ADAPTIVE_INTRA_QP=1`。
+关闭后在下一次码控更新恢复 `s32IPQpDelta=2`，不要求改变码率。仅在 1920×1080、输出 60 FPS、
 有正码率上限且未显式设置初始、最小或最大 QP 时生效。上限降到 2000 kbit/s
 及以下时，P 帧与 I 帧的 QP 差改为 −8，增大 I 帧压缩强度。上限达到
 2400 kbit/s 或退出适用范围时恢复 +2。中间区间沿用当前值，新通道从 +2 开始。

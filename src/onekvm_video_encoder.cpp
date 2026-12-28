@@ -1,5 +1,6 @@
 #include "onekvm_video_backend_internal.hpp"
 #include "h264_annexb.hpp"
+#include <cstdlib>
 
 #pragma GCC visibility push(hidden)
 namespace onekvm::video_backend {
@@ -277,6 +278,7 @@ int configure_encoder(Encoder *encoder, int width, int height,
                 ? encoder->config.bitrate_kbps
                 : bitrate(width, height, encoder->config.quality_factor, fps);
             config.frame_skip = encoder->config.bitrate_kbps > 0;
+            config.adaptive_compression = encoder->adaptive_compression;
             mmf::RateControl rc{};
             rc.initial_qp = encoder->config.initial_qp;
             rc.min_qp = encoder->config.min_qp;
@@ -367,6 +369,20 @@ onekvm_video_encoder_config_v1 normalized_encoder_config(
     return normalized;
 }
 
+static bool adaptive_compression(const onekvm_video_encoder_config_v1 *config) {
+    if (config->codec != ONEKVM_VIDEO_CODEC_H265)
+        return false;
+    bool requested;
+    if (config->struct_size >= sizeof(onekvm_video_encoder_options_v1)) {
+        const auto *options = reinterpret_cast<const onekvm_video_encoder_options_v1 *>(config);
+        requested = options->adaptive_compression == 1;
+    } else {
+        const char *opt = std::getenv("ONEKVM_HEVC_ADAPTIVE_INTRA_QP");
+        requested = opt && std::strcmp(opt, "1") == 0;
+    }
+    return requested && mmf::hevc_live_intra_qp_supported();
+}
+
 int32_t encoder_create(const onekvm_video_encoder_config_v1 *config, void **result,
                        char *error, uint32_t error_capacity) {
     const char *invalid = encoder_config_error(config);
@@ -382,6 +398,7 @@ int32_t encoder_create(const onekvm_video_encoder_config_v1 *config, void **resu
         return -1;
     }
     encoder->config = normalized_encoder_config(config);
+    encoder->adaptive_compression = adaptive_compression(config);
     encoder->codec_type = codec_type(config->codec);
     *result = encoder;
     return 0;
@@ -398,6 +415,7 @@ int32_t encoder_reset(void *opaque, const onekvm_video_encoder_config_v1 *config
     }
     std::lock_guard<std::mutex> lock(encoder->mutex);
     const auto next = normalized_encoder_config(config);
+    const bool adaptive = adaptive_compression(config);
     const int next_codec = codec_type(config->codec);
     if (encoder->managed_allocation && next_codec != encoder->codec_type) {
         set_error(error, error_capacity,
@@ -415,6 +433,7 @@ int32_t encoder_reset(void *opaque, const onekvm_video_encoder_config_v1 *config
     }
     if (encoder->initialized && encoder->codec_type == 0 && next_codec == 0) {
         encoder->config = next;
+        encoder->adaptive_compression = adaptive;
         encoder->codec_type = next_codec;
         return 0;
     }
@@ -440,6 +459,7 @@ int32_t encoder_reset(void *opaque, const onekvm_video_encoder_config_v1 *config
             return ONEKVM_VIDEO_RESOURCE_BUSY;
         }
         encoder->config = next;
+        encoder->adaptive_compression = adaptive;
         encoder->codec_type = next_codec;
         encoder->request_keyframe = true;
         encoder->output.clear();
@@ -472,12 +492,13 @@ int32_t encoder_reset(void *opaque, const onekvm_video_encoder_config_v1 *config
         if (mmf::set_h26x_rate_control(
                 encoder->channel, fps, gop, bitrate_kbps,
                 next.initial_qp, next.min_qp, next.max_qp,
-                next.bitrate_kbps > 0) != 0) {
+                next.bitrate_kbps > 0, adaptive) != 0) {
             set_error(error, error_capacity,
                       "queue VENC rate control failed");
             return -1;
         }
         encoder->config = next;
+        encoder->adaptive_compression = adaptive;
         encoder->output_fps = fps;
         encoder->codec_type = next_codec;
         return 0;
@@ -487,6 +508,7 @@ int32_t encoder_reset(void *opaque, const onekvm_video_encoder_config_v1 *config
         return ONEKVM_VIDEO_RESOURCE_BUSY;
     }
     encoder->config = next;
+    encoder->adaptive_compression = adaptive;
     encoder->codec_type = next_codec;
     encoder->request_keyframe = false;
     encoder->output.clear();
@@ -1122,7 +1144,7 @@ int32_t encoder_read_packet(void *opaque, onekvm_video_packet_v1 *packet,
         if (mmf::set_h26x_rate_control(encoder->channel, effective_fps,
                 normalized_gop(config.gop, effective_fps), bitrate_kbps,
                 config.initial_qp, config.min_qp, config.max_qp,
-                config.bitrate_kbps > 0) != 0) {
+                config.bitrate_kbps > 0, encoder->adaptive_compression) != 0) {
             set_error(error, error_capacity, "queue input cadence update failed");
             return -1;
         }
@@ -1675,7 +1697,8 @@ int32_t encoder_set_quality(void *opaque, double quality,
     if (mmf::set_h26x_rate_control(
             encoder->channel, fps, gop, bitrate_kbps,
             encoder->config.initial_qp, encoder->config.min_qp,
-            encoder->config.max_qp, encoder->config.bitrate_kbps > 0) != 0) {
+            encoder->config.max_qp, encoder->config.bitrate_kbps > 0,
+            encoder->adaptive_compression) != 0) {
         set_error(error, error_capacity, "queue VENC quality bitrate failed");
         return -1;
     }
@@ -1880,8 +1903,11 @@ int32_t allocate_capture_encoder(
     }
 
     void *opaque = nullptr;
+    // This fixed-size member has no tail, irrespective of the supplied size.
+    auto base = request->config;
+    base.struct_size = sizeof(base);
     int result_code = encoder_create(
-        &request->config, &opaque, error, error_capacity);
+        &base, &opaque, error, error_capacity);
     if (result_code != 0)
         return result_code == -1 ? ONEKVM_VIDEO_RESOURCE_NO_MEMORY : result_code;
     auto *encoder = static_cast<Encoder *>(opaque);

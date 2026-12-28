@@ -10,7 +10,13 @@ extern "C" ONEKVM_VIDEO_EXPORT int32_t onekvm_video_backend_query(
     if (requested_abi != ONEKVM_VIDEO_BACKEND_ABI_V1) {
         return -1;
     }
-    *backend_api = &onekvm::video_backend::kBackend;
+    static const auto adaptive = [] {
+        auto api = onekvm::video_backend::kBackend;
+        api.features |= ONEKVM_VIDEO_FEATURE_ADAPTIVE_COMPRESSION_H265;
+        return api;
+    }();
+    *backend_api = onekvm::mmf::hevc_live_intra_qp_supported()
+        ? &adaptive : &onekvm::video_backend::kBackend;
     return 0;
 }
 
