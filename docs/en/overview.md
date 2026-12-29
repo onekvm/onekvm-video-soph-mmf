@@ -66,6 +66,16 @@ The backend ships as shared libraries:
 [v4l2-backend.md](v4l2-backend.md) for switching. The CMake
 project is standalone and does not use MaixCDK.
 
+## Adaptive keyframe compression
+
+This option is off by default in `soph-mmf.so`. Set
+`ONEKVM_HEVC_ADAPTIVE_INTRA_QP=1` with a driver reporting
+`hevc_live_intra_qp=Y` to enable it for 1080p60 H.265 with default QP settings.
+A manual or automatic cap of 2000 kbit/s or less increases keyframe compression.
+The normal setting returns at 2400 kbit/s or when the cap is removed.
+Small text may look softer for everyone watching the same encoded stream.
+See the [video pipeline](../zh/video-pipeline.md) for details.
+
 ## Resolution handling
 
 Input detection and stream output are independent. LT6911 input is not a mode

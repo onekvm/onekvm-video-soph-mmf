@@ -36,6 +36,14 @@
 
 未实现 `INTERRUPT_READ`（`source_interrupt` 为 `nullptr`）。status/SSE 路径不得 `GetFrame`、`GetStream` 或 dump procfs。
 
+### 自适应压缩
+
+仅支持在线调节帧内 QP 的 MMF 运行时声明 `ADAPTIVE_COMPRESSION_H265`（bit 22）。
+调用方可在 `encoder_create` 和 `encoder_reset` 传入
+`onekvm_video_encoder_options_v1` 的首成员，`base.struct_size` 设为整个扩展结构的大小。
+`adaptive_compression` 设为 1 时按上限增强压缩，设为 0 时恢复默认。
+租约请求内嵌的基础配置仍为 40 字节。
+
 ### 广告分辨率
 
 ABI 表只列常用输出档，不是 HDMI 输入白名单：
