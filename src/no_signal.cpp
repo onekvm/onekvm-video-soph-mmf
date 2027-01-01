@@ -1,9 +1,10 @@
+#include "no-signal-image.hpp"
+
 #include <cstddef>
 #include <cstdint>
 #include <cstdlib>
 #include <cstring>
 #include <fstream>
-#include <limits>
 #include <new>
 #include <string>
 #include <vector>
@@ -32,16 +33,7 @@ std::string cache_root()
 	return "/data/onekvm/cache/no-signal";
 }
 
-const FrameSpec *find_frame(int width, int height)
-{
-	for (const FrameSpec &frame : kFrames) {
-		if (frame.width == width && frame.height == height)
-			return &frame;
-	}
-	return nullptr;
-}
-
-const FrameSpec *nearest_frame(int width, int height)
+const FrameSpec &nearest_frame(int width, int height)
 {
 	const FrameSpec *best = nullptr;
 	int64_t best_score = -1;
@@ -54,7 +46,7 @@ const FrameSpec *nearest_frame(int width, int height)
 			best_score = score;
 		}
 	}
-	return best;
+	return *best;
 }
 
 void fill_nv21_black(uint8_t *data, int width, int height)
@@ -123,94 +115,92 @@ std::string frame_file(const FrameSpec &frame)
 	return cache_root() + "/current/" + frame.name + ".nv21";
 }
 
-const FrameSpec *selected_frame(int width, int height, int output_width, int output_height)
+bool load_nv21(const std::string &path, uint8_t *out, std::size_t expect)
 {
-	const bool scaled = width != output_width || height != output_height;
-	if (!scaled) {
-		if (const FrameSpec *exact = find_frame(width, height))
-			return exact;
-	}
-	return nearest_frame(output_width, output_height);
-}
-
-bool load_nv21(const std::string &path, int width, int height, std::vector<uint8_t> &out)
-{
-	const std::size_t expect = static_cast<std::size_t>(width) *
-		static_cast<std::size_t>(height) * 3 / 2;
 	std::ifstream input(path, std::ios::binary);
 	if (!input)
 		return false;
-	out.resize(expect);
-	input.read(reinterpret_cast<char *>(out.data()), static_cast<std::streamsize>(expect));
-	if (input.gcount() != static_cast<std::streamsize>(expect))
-		return false;
-	char extra = 0;
-	input.read(&extra, 1);
-	return !input.gcount();
+	input.read(reinterpret_cast<char *>(out), static_cast<std::streamsize>(expect));
+	return input.gcount() == static_cast<std::streamsize>(expect) &&
+		input.peek() == std::char_traits<char>::eof();
+}
+
+void render(const FrameSpec &frame, const std::string &path, uint8_t *data,
+		std::size_t bytes, int width, int height, bool stretch)
+{
+	if (frame.width == width && frame.height == height) {
+		if (load_nv21(path, data, bytes))
+			return;
+	} else {
+		std::vector<uint8_t> image(static_cast<std::size_t>(frame.width) * frame.height * 3 / 2);
+		if (load_nv21(path, image.data(), image.size())) {
+			letterbox_nv21(image.data(), frame.width, frame.height, data, width, height, stretch);
+			return;
+		}
+	}
+	fill_nv21_black(data, width, height);
 }
 
 } // namespace
 
-extern "C" int no_signal_cache_identity(int output_width, int output_height,
-		uint64_t *device, uint64_t *inode, int64_t *mtime_sec, int64_t *mtime_nsec)
+namespace onekvm::video_backend {
+
+bool nv21_size(int width, int height, std::size_t *size)
 {
-	if (device != nullptr)
-		*device = 0;
-	if (inode != nullptr)
-		*inode = 0;
-	if (mtime_sec != nullptr)
-		*mtime_sec = 0;
-	if (mtime_nsec != nullptr)
-		*mtime_nsec = 0;
-	const FrameSpec *frame = selected_frame(output_width, output_height,
-		output_width, output_height);
-	if (frame == nullptr)
-		return -1;
-	struct stat info {};
-	if (stat(frame_file(*frame).c_str(), &info) != 0)
-		return -1;
-	if (device != nullptr)
-		*device = static_cast<uint64_t>(info.st_dev);
-	if (inode != nullptr)
-		*inode = static_cast<uint64_t>(info.st_ino);
-	if (mtime_sec != nullptr)
-		*mtime_sec = static_cast<int64_t>(info.st_mtim.tv_sec);
-	if (mtime_nsec != nullptr)
-		*mtime_nsec = static_cast<int64_t>(info.st_mtim.tv_nsec);
-	return 0;
+	if (!size || width <= 0 || height <= 0 || (width & 1) || (height & 1))
+		return false;
+	const uint64_t pixels = static_cast<uint64_t>(width) * height;
+	const uint64_t bytes = pixels + pixels / 2;
+	if (bytes > SIZE_MAX || bytes > INT32_MAX)
+		return false;
+	*size = static_cast<std::size_t>(bytes);
+	return true;
 }
+
+NoSignalImage::Result NoSignalImage::load(int width, int height, int output_width, int output_height)
+{
+	std::size_t bytes = 0;
+	if (!nv21_size(width, height, &bytes))
+		return Result::Error;
+	if (output_width <= 0 || output_height <= 0) {
+		output_width = width;
+		output_height = height;
+	}
+	try {
+		const auto &frame = nearest_frame(output_width, output_height);
+		const auto path = frame_file(frame);
+		struct stat info {};
+		if (stat(path.c_str(), &info) != 0)
+			info = {};
+		const Key key{width, height, output_width, output_height, info.st_dev, info.st_ino,
+				info.st_mtim.tv_sec, info.st_mtim.tv_nsec};
+		if (!pixels_.empty() && key == key_)
+			return Result::Cached;
+		pixels_.resize(bytes);
+		render(frame, path, pixels_.data(), bytes, width, height,
+			width != output_width || height != output_height);
+		key_ = key;
+		return Result::Updated;
+	} catch (const std::bad_alloc &) {
+		release();
+		return Result::Error;
+	}
+}
+
+} // namespace onekvm::video_backend
 
 extern "C" int render_no_signal_nv21_for_output(uint8_t *data, int capacity,
 		int width, int height, int output_width, int output_height)
 {
-	/* NV21 stores one luma byte per pixel and one interleaved VU pair per 2x2
-	 * block. Reject invalid geometry before converting it to size_t; otherwise
-	 * a negative height becomes a very large unsigned allocation size. */
-	if (data == nullptr || capacity <= 0 || width <= 0 || height <= 0 ||
-		output_width <= 0 || output_height <= 0 ||
-		(width & 1) != 0 || (height & 1) != 0)
-		return -1;
-	const std::size_t pixels = static_cast<std::size_t>(width) *
-		static_cast<std::size_t>(height);
-	if (pixels > static_cast<std::size_t>(std::numeric_limits<int>::max()) / 3 * 2)
-		return -1;
-	const std::size_t image_size = pixels + pixels / 2;
-	if (image_size > static_cast<std::size_t>(capacity))
+	std::size_t image_size = 0;
+	if (!data || capacity <= 0 || output_width <= 0 || output_height <= 0 ||
+		!onekvm::video_backend::nv21_size(width, height, &image_size) ||
+		image_size > static_cast<std::size_t>(capacity))
 		return -1;
 
-	const bool scaled_for_output = width != output_width || height != output_height;
-	const FrameSpec *src = selected_frame(width, height, output_width, output_height);
-	std::vector<uint8_t> unpacked;
-	if (src == nullptr || !load_nv21(frame_file(*src), src->width, src->height, unpacked)) {
-		fill_nv21_black(data, width, height);
-		return static_cast<int>(image_size);
-	}
-	if (!scaled_for_output && src->width == width && src->height == height) {
-		std::memcpy(data, unpacked.data(), image_size);
-		return static_cast<int>(image_size);
-	}
-	letterbox_nv21(unpacked.data(), src->width, src->height, data, width, height,
-			scaled_for_output);
+	const auto &frame = nearest_frame(output_width, output_height);
+	render(frame, frame_file(frame), data, image_size, width, height,
+		width != output_width || height != output_height);
 	return static_cast<int>(image_size);
 }
 

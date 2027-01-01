@@ -14,6 +14,12 @@ When that file is missing, the frame is black. Other output sizes use the
 nearest cached picture and letterbox it. The backend re-reads the file when
 the `current` target changes and starts the next picture with an IDR.
 
+The raw source and the bound encoder each cache one NV21 picture on demand.
+Matching sizes allow a direct read into the destination buffer. Once capture
+parks successfully, the encoder releases its CPU buffer. The source still
+owns any borrowed raw frame. On reconnect, the first load must refresh both
+DMA copies and request an IDR even if the address and file are unchanged.
+
 A new picture can overwrite the same NV21 allocation. When the cache identity
 changes, invalidate both prepared VPSS DMA copies and convert and flush each
 again before reuse. Comparing only the source pointer would keep showing the old picture.

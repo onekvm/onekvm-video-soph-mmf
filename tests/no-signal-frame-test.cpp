@@ -1,3 +1,4 @@
+#include "no-signal-image.hpp"
 #include <algorithm>
 #include <cstdint>
 #include <cstdio>
@@ -26,7 +27,7 @@ void write_nv21(const std::filesystem::path &path, int width, int height,
 		static_cast<std::streamsize>(frame.size()));
 }
 
-void seed_cache()
+std::filesystem::path seed_cache()
 {
 	const auto root = std::filesystem::temp_directory_path() /
 		("onekvm-nosig-" + std::to_string(static_cast<long long>(::getpid())));
@@ -38,13 +39,30 @@ void seed_cache()
 	write_nv21(english / "640x480.nv21", 640, 480, 16, 235);
 	std::filesystem::create_symlink("en", root / "current");
 	::setenv("ONEKVM_NO_SIGNAL_CACHE", root.c_str(), 1);
+	return english;
 }
 
 } // namespace
 
 int main()
 {
-	seed_cache();
+	const auto cache = seed_cache();
+	{
+		using onekvm::video_backend::NoSignalImage;
+		using Result = NoSignalImage::Result;
+		NoSignalImage raw, bound;
+		if (raw.load(640, 480, 640, 480) != Result::Updated) return 30;
+		const auto *borrowed = raw.data();
+		if (bound.load(1920, 1080, 1920, 1080) != Result::Updated ||
+		    bound.load(1920, 1080, 1920, 1080) != Result::Cached) return 31;
+		bound.release();
+		bound.release();
+		if (bound.size() || raw.data() != borrowed || *borrowed != 16) return 32;
+		if (bound.load(1920, 1080, 1920, 1080) != Result::Updated ||
+		    bound.data()[0] != 220) return 33;
+		if (bound.load(1920, 1080, 640, 480) != Result::Updated ||
+		    bound.load(641, 480, 640, 480) != Result::Error) return 34;
+	}
 	constexpr int width = 640;
 	constexpr int height = 480;
 	constexpr int image_size = width * height * 3 / 2;
@@ -118,6 +136,25 @@ int main()
 		}
 		if (error > samples * 3)
 			return 19;
+	}
+	{
+		using onekvm::video_backend::NoSignalImage;
+		using Result = NoSignalImage::Result;
+		NoSignalImage image;
+		const auto path = cache / "640x480.nv21";
+		const auto next = cache / "next.nv21";
+		if (image.load(width, height, width, height) != Result::Updated) return 35;
+		// A short direct read must not leave part of the old picture visible.
+		write_nv21(next, 2, 2, 240, 240);
+		std::filesystem::rename(next, path);
+		if (image.load(width, height, width, height) != Result::Updated ||
+		    image.data()[0] != 16 || image.data()[width * height - 1] != 16 ||
+		    image.data()[image_size - 1] != 128) return 36;
+		write_nv21(next, width, height, 42, 43);
+		std::filesystem::rename(next, path);
+		if (image.load(width, height, width, height) != Result::Updated ||
+		    image.data()[0] != 42 ||
+		    image.load(width, height, width, height) != Result::Cached) return 37;
 	}
 	return 0;
 }
