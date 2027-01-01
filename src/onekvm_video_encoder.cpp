@@ -107,6 +107,15 @@ static int normalized_gop(int gop, int fps)
     return mmf::default_gop_frames(fps);
 }
 
+static void reset_placeholder(Encoder *encoder) {
+    encoder->bound_placeholder.release();
+    encoder->placeholder_frames = false;
+    encoder->placeholder_need_key = false;
+    encoder->placeholder_idr_tries = 0;
+    encoder->placeholder_logged = false;
+    encoder->placeholder_due_ns = 0;
+}
+
 int close_encoder(Encoder *encoder) {
     if (!encoder->initialized) {
         return 0;
@@ -145,11 +154,7 @@ int close_encoder(Encoder *encoder) {
     encoder->output_fps = 0;
     encoder->frame_pending = false;
     encoder->source_bound = false;
-    encoder->placeholder_frames = false;
-    encoder->placeholder_need_key = false;
-    encoder->placeholder_idr_tries = 0;
-    encoder->placeholder_logged = false;
-    encoder->placeholder_due_ns = 0;
+    reset_placeholder(encoder);
     encoder->packet_borrowed = false;
     encoder->pending_pts_ns = 0;
     encoder->prepared_size = 0;
@@ -179,11 +184,7 @@ void invalidate_stale_encoder(Encoder *encoder) {
     encoder->height = 0;
     encoder->output_fps = 0;
     encoder->source_bound = false;
-    encoder->placeholder_frames = false;
-    encoder->placeholder_need_key = false;
-    encoder->placeholder_idr_tries = 0;
-    encoder->placeholder_logged = false;
-    encoder->placeholder_due_ns = 0;
+    reset_placeholder(encoder);
     encoder->request_keyframe = true;
     encoder->frame_pending = false;
     encoder->packet_borrowed = false;
@@ -771,19 +772,15 @@ int encode_bound_placeholder(Encoder *encoder, Source *source,
         width = encoder->width;
         height = encoder->height;
     }
-    /* VPSS accepts frames at its input size. Preserve the artwork's output
-       proportions when the no-signal receiver probes a different size. */
-    const uint64_t previous_device = source->no_signal_device;
-    const uint64_t previous_inode = source->no_signal_inode;
-    const int64_t previous_mtime_sec = source->no_signal_mtime_sec;
-    const int64_t previous_mtime_nsec = source->no_signal_mtime_nsec;
-    if (ensure_no_signal_nv21(source, width, height, error, error_capacity,
-                              encoder->width, encoder->height) != 0)
+    // VPSS takes the input size, but the artwork must keep its output proportions.
+    auto &image = encoder->bound_placeholder;
+    const auto loaded = image.load(width, height, encoder->width, encoder->height);
+    if (loaded == NoSignalImage::Result::Error) {
+        set_error(error, error_capacity, "prepare no-signal frame %dx%d failed", width, height);
         return -1;
-    const bool artwork_changed = source->no_signal_device != previous_device ||
-        source->no_signal_inode != previous_inode ||
-        source->no_signal_mtime_sec != previous_mtime_sec ||
-        source->no_signal_mtime_nsec != previous_mtime_nsec;
+    }
+    // Reloading after idle can reuse the address of an older DMA source.
+    const bool artwork_changed = loaded == NoSignalImage::Result::Updated;
     if (artwork_changed)
         encoder->placeholder_need_key = true;
     {
@@ -801,23 +798,25 @@ int encode_bound_placeholder(Encoder *encoder, Source *source,
             mmf::rebind_h26x_to_vpss(encoder->channel) != 0) {
             set_error(error, error_capacity,
                       "rebind VENC to VPSS for placeholder failed");
-            encoder->placeholder_frames = false;
+            reset_placeholder(encoder);
             return -1;
         }
         if (mmf::capture_use_user_frames() != 0) {
             set_error(error, error_capacity,
                       "unbind VI from VPSS for placeholder failed");
-            encoder->placeholder_frames = false;
+            reset_placeholder(encoder);
             return -1;
         }
         source->capture_startup.park();
         if (source->channel >= 0)
             (void)mmf::resume_vpss_channel(source->channel);
         const int push = mmf::submit_vpss_nv21(
-            source->no_signal_frame.data(), width, height, artwork_changed);
+            image.data(), width, height, artwork_changed);
         if (push != 0) {
             set_error(error, error_capacity,
                       "submit no-signal frame to VPSS failed: %d", push);
+            // A failed submission may not have invalidated the old DMA copies.
+            image.release();
             return -1;
         }
     }
@@ -838,7 +837,7 @@ int encode_bound_placeholder(Encoder *encoder, Source *source,
         mmf::h26x_reader_force_idr(ch);
         MmfControlLock submit_lock;
         (void)mmf::submit_vpss_nv21(
-            source->no_signal_frame.data(), width, height);
+            image.data(), width, height);
     }
     if (encoder->placeholder_need_key)
         encoder->placeholder_idr_tries++;
@@ -1472,6 +1471,9 @@ int32_t encoder_unbind_source(void *opaque, char *error, uint32_t error_capacity
         set_error(error, error_capacity, "park VPSS/VENC capture failed");
         return -1;
     }
+    // The last consumer has left. VPSS owns its DMA copies, and the
+    // encoder mutex excludes another synchronous placeholder submission.
+    encoder->bound_placeholder.release();
     if (source != nullptr) {
         source->capture_live.store(false, std::memory_order_relaxed);
         if (!source->capture_startup.placeholder())

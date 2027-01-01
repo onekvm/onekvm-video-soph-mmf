@@ -101,21 +101,6 @@ uint64_t monotonic_ns() {
         std::chrono::steady_clock::now().time_since_epoch()).count());
 }
 
-bool nv21_size(int width, int height, size_t *size) {
-    if (size == nullptr || width <= 0 || height <= 0 ||
-        (width & 1) != 0 || (height & 1) != 0) {
-        return false;
-    }
-    const uint64_t pixels = static_cast<uint64_t>(width) *
-        static_cast<uint64_t>(height);
-    const uint64_t bytes = pixels + pixels / 2;
-    if (bytes > static_cast<uint64_t>(SIZE_MAX) || bytes > INT32_MAX) {
-        return false;
-    }
-    *size = static_cast<size_t>(bytes);
-    return true;
-}
-
 bool read_hdmi_timing(onekvm::InputResolution *csi,
                       onekvm::InputResolution *hdmi,
                       bool silent = false,
@@ -437,7 +422,7 @@ int close_source(Source *source) {
     source->capture_startup.reset();
     source->preserved_locked_csi = false;
     source->initial_input_measured = false;
-    source->no_signal_frame.clear();
+    source->raw_placeholder.release();
     return 0;
 }
 
@@ -587,7 +572,7 @@ int open_source(Source *source, const onekvm_video_source_config_v1 *config,
        through VENC packets. Later staleness-driven recovery publishes a new
        geometry or out-of-range state when the source actually changes. */
     publish_input_format(source);
-    source->no_signal_frame.clear();
+    source->raw_placeholder.release();
     reset_signal_cache(source);
     source->capture_startup.begin(monotonic_ns());
     return 0;
@@ -1373,72 +1358,22 @@ int32_t source_reset(void *opaque, const onekvm_video_source_config_v1 *config,
        cooldown so an unproved passive restart can still reach its fallback. */
     if (!source->awaiting_hdmi_timing.load(std::memory_order_relaxed))
         source->last_recovery = {};
-    source->no_signal_frame.clear();
+    source->raw_placeholder.release();
     publish_input_format(source);
     reset_signal_cache(source);
-    return 0;
-}
-
-int ensure_no_signal_nv21(Source *source, int width, int height,
-                          char *error, uint32_t error_capacity,
-                          int art_width, int art_height) {
-    size_t bytes = 0;
-    if (source == nullptr || !nv21_size(width, height, &bytes)) {
-        set_error(error, error_capacity, "invalid no-signal frame size %dx%d",
-                  width, height);
-        return -1;
-    }
-    if (art_width <= 0 || art_height <= 0) {
-        art_width = width;
-        art_height = height;
-    }
-    uint64_t device = 0;
-    uint64_t inode = 0;
-    int64_t mtime_sec = 0;
-    int64_t mtime_nsec = 0;
-    (void)no_signal_cache_identity(art_width, art_height,
-                                   &device, &inode, &mtime_sec, &mtime_nsec);
-    if (source->no_signal_frame.size() == bytes &&
-        source->no_signal_width == width && source->no_signal_height == height &&
-        source->no_signal_art_width == art_width &&
-        source->no_signal_art_height == art_height &&
-        source->no_signal_device == device &&
-        source->no_signal_inode == inode &&
-        source->no_signal_mtime_sec == mtime_sec &&
-        source->no_signal_mtime_nsec == mtime_nsec)
-        return 0;
-    try {
-        source->no_signal_frame.resize(bytes);
-    } catch (const std::bad_alloc &) {
-        set_error(error, error_capacity, "allocate no-signal frame: out of memory");
-        return -1;
-    }
-    int written = render_no_signal_nv21_for_output(source->no_signal_frame.data(),
-        static_cast<int>(bytes), width, height, art_width, art_height);
-    if (written != static_cast<int>(bytes)) {
-        uint8_t *plane = source->no_signal_frame.data();
-        const size_t luma = static_cast<size_t>(width) * static_cast<size_t>(height);
-        std::memset(plane, 16, luma);
-        std::memset(plane + luma, 128, bytes - luma);
-    }
-    source->no_signal_width = width;
-    source->no_signal_height = height;
-    source->no_signal_art_width = art_width;
-    source->no_signal_art_height = art_height;
-    source->no_signal_device = device;
-    source->no_signal_inode = inode;
-    source->no_signal_mtime_sec = mtime_sec;
-    source->no_signal_mtime_nsec = mtime_nsec;
     return 0;
 }
 
 int no_signal_frame(Source *source, onekvm_video_frame_v1 *frame,
                     char *error, uint32_t error_capacity) {
     const auto [width, height] = source_output_size(source);
-    if (ensure_no_signal_nv21(source, width, height, error, error_capacity) != 0)
+    auto &image = source->raw_placeholder;
+    if (image.load(width, height, width, height) == NoSignalImage::Result::Error) {
+        set_error(error, error_capacity, "prepare no-signal frame %dx%d failed", width, height);
         return -1;
-    frame->data = source->no_signal_frame.data();
-    frame->data_size = source->no_signal_frame.size();
+    }
+    frame->data = image.data();
+    frame->data_size = image.size();
     frame->width = width;
     frame->height = height;
     frame->pixel_format = ONEKVM_VIDEO_PIXEL_NV21;
